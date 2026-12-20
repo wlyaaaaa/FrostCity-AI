@@ -1,0 +1,9 @@
+node_modules/
+*.sqlite*
+*.db
+*.tsv
+*.jsonl
+*.pak
+*.uexp
+*.uasset
+*.locres

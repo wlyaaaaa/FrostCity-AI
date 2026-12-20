@@ -1,0 +1,43 @@
+# Python and locally installed dependencies
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+
+# Private working directories and Pilot runtime
+/work/
+/runs/
+runtime/
+ue4ss/
+*.dll
+*.zip
+*.log
+*.tmp
+*.jsonl
+*.json
+!/catalog/package.json
+!/catalog/package-lock.json
+!/planner/example.json
+runtime.lua
+service.lock
+request
+reply
+stop
+close
+
+# Game content and local research exports
+*.pak
+*.ucas
+*.utoc
+*.uexp
+*.uasset
+*.ubulk
+*.locres
+*.sav
+*.sav.bak
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.tsv
+*.csv

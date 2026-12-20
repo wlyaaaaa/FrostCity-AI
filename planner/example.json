@@ -1,0 +1,23 @@
+{
+  "now": 30,
+  "until": 36,
+  "resources": {
+    "prefabs": {"stock": 60, "change": 20, "periodDays": 7, "limit": 120},
+    "heatstamps": {"stock": 65, "change": 10, "periodDays": 7},
+    "food": {"stock": 100, "change": -2, "periodDays": 1, "limit": 120}
+  },
+  "housing": {"population": 4200, "capacity": 70, "per1000": 16},
+  "jobs": [
+    {
+      "name": "Homes", "finish": 35, "duration": 3, "count": 2,
+      "cost": {"prefabs": 40, "heatstamps": 25}, "shelter": 14
+    },
+    {
+      "name": "Clinic", "finish": 34, "duration": 2,
+      "cost": {"prefabs": 20, "heatstamps": 30}
+    }
+  ],
+  "events": [
+    {"name": "Arrival", "week": 35, "people": 2000, "rateDelta": {"food": -3}}
+  ]
+}
