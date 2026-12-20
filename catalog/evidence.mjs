@@ -1,12 +1,14 @@
 /** Narrow native layout recognition. Keep independent evidence separate from named fields. */
 import { council } from './council.mjs';
 import { factions } from './factions.mjs';
+import { trust } from './trust.mjs';
 import { Reader, check } from './archive.mjs';
-import { header, actionList } from './properties.mjs';
-import { choices, gamePath } from './package.mjs';
+import { header, actionList, nativeConditions, nativeTagQueries } from './properties.mjs';
+import { archetype, choices, gamePath } from './package.mjs';
 import { tableFacts } from './tables.mjs';
 import { economy, constructionRole } from './economy.mjs';
 import { conditions } from './conditions.mjs';
+import { modifierActions } from './modifier-actions.mjs';
 import { weather } from './weather.mjs';
 import { scenarios } from './scenarios.mjs';
 import { frostland } from './frostland.mjs';
@@ -327,9 +329,11 @@ function messageContext(pkg,obj,r) {
 }
 
 export function* facts(pkg, obj, b) {
+  yield* modifierActions(pkg,obj,b);
   yield* unlocks(pkg,obj,b);
   yield* council(pkg,obj,b);
   yield* factions(pkg,obj,b);
+  yield* trust(pkg,obj,b);
   const {type} = obj;
   if (['CurveFloat','DataTable','PXHeatLevelConversionTable','PXDynamicModifierType'].includes(type))
     yield* tableFacts(pkg,obj,b);
@@ -400,6 +404,18 @@ export function* facts(pkg, obj, b) {
       b.readUInt16LE(b.length - 142) === 0x300) {
     const ticks = b.readInt32LE(b.length - 140);
     yield [b.length - 142, 'cooldown-layout', {ticks, weeks:ticks / 1680}];
+  }
+  if (type.endsWith('_C') || type.endsWith('Requirement')) {
+    const template = archetype(pkg,obj);
+    // This index belongs to the export table, not the companion payload.
+    if (template) yield [null,'archetype-reference',template];
+  }
+  if (type.startsWith('PX')) {
+    if (b.length>=32) yield* nativeTagQueries(pkg,b);
+    try {
+      const entry = nativeConditions(pkg,obj,b);
+      if (entry) yield entry;
+    } catch { /* Keep other clues if only the enclosing layout is unknown. */ }
   }
   if (type.endsWith('Requirement') || type.includes('ModifierTarget')) {
     for (const match of b.toString('latin1').matchAll(/ *(?:ANY|ALL|NONE)\( [ -~]+?\)\0/g))

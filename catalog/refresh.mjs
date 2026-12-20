@@ -11,10 +11,11 @@ const source = name => readFileSync(join(import.meta.dirname,name),'utf8');
 const stamp = inputs => createHash('sha256').update(JSON.stringify(inputs)).digest('hex').slice(0,20);
 
 // Keep decoders and their helpers beside build.mjs. Standalone commands
-// start with a shebang. Handbook indexing and optional export are separate.
+// start with a shebang. Reserve run-*.mjs for queries on the finished catalog.
 function decoderSources() {
   return readdirSync(import.meta.dirname)
-    .filter(name=>name.endsWith('.mjs') && name!=='guides.mjs' && name!=='unpack.mjs')
+    .filter(name=>name.endsWith('.mjs') && !name.startsWith('run-') &&
+      name!=='guides.mjs' && name!=='unpack.mjs')
     .sort().map(name=>[name,source(name)])
     .filter(([,code])=>!code.startsWith('#!'));
 }

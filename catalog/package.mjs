@@ -28,12 +28,28 @@ export function metadata(b) {
   }
   const ref = n => n < 0 ? imports[-n - 1] : exports[n - 1];
   for (let i = oe; i < end; i += 96) {
-    exports.push({classId:int(i), parent:int(i + 4), outer:int(i + 12), name:fname(i + 16),
+    exports.push({classId:int(i), parent:int(i + 4), templateId:int(i + 8), outer:int(i + 12), name:fname(i + 16),
                   size:int(i + 28), offset:int(i + 36) - b.length});
   }
   for (const e of exports) e.type = ref(e.classId)?.name ?? '';
   const packageName = b.toString('utf8', 36, 35 + int(32));
   return {names, imports, exports, ref, name, packageName};
+}
+
+// A sparse override can point to another package's nested default object.
+// Preserve its full owner chain. Class names or leaf names alone can collide.
+export function archetype(pkg, object) {
+  const idx = object.templateId;
+  if (!(idx<0)) return;
+  const chain = [];
+  for (let ref=pkg.ref(idx); ref && chain.length<32; ref=pkg.ref(ref.outer)) {
+    if (ref.type === 'Package') {
+      const path = gamePath(ref.name);
+      if (path && chain.length) return {idx,path,chain:chain.reverse()};
+      return;
+    }
+    chain.push({name:ref.name,type:ref.type});
+  }
 }
 
 export function packageData(archive, path) {

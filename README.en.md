@@ -2,27 +2,25 @@
 
 [简体中文](README.md) · [English](README.en.md)　｜　Windows PC · Frostpunk 2 · Utopia Builder
 
-**Give the repository URL to a local AI that can run commands on your PC. Let it be the Steward.** It can found a city, take over a save, respond to events and explain which decisions mattered. FrostCity provides observations, calculations and player controls. Set your own objective or let your AI choose the setup and strategy.
+**Let your AI be the Steward.** Give this repository URL to an AI that can run commands on your PC. It can found a city or take over a save. Set a goal or let the AI choose one. FrostCity provides city readings, calculations and controls. Your AI decides how to govern.
 
-**v0.2.0 · Most of a 29-seat bloc appeared hesitant. How did it vote?** In [this relay](lab/relay-review.md) (in Chinese), all 29 voted against the proposal. Your AI can [trace the group's stance on both the old and proposed laws](catalog/MECHANICS.md#council) and then [compare saves taken before and after the ballot](pilot/REVIEW.md#compare-two-saves-offline).
-
-Ask it to [aim for a specific week](pilot/README.md#week-151-to-week-201), [save a separate copy](pilot/README.md#saving-under-ai-control), or [look up starting resources, costs, abilities, weather and event choices](catalog/MECHANICS.md) with the game closed.
+**v0.3.0** · Why is a button disabled? How many weeks of research are left at the current rate? [Check your city readings against rules in the game files](catalog/RUNTIME.md) offline and see what still needs checking in the game.
 
 ## Copy a request to your AI
 
-The first two examples ask for 20 weeks. Change the length or pick a target like “stop as soon as week 201 begins.”
+You can change the 20-week target. For an independent run, give the AI just its assignment and starting information. Save past runs and strategy guides for later.
 
 **Start a new city**
 
-> Use https://github.com/wlyaaaaa/FrostCity-AI to start a new Utopia Builder city in Frostpunk 2. Follow the setup guide to protect my existing saves. Choose the map, difficulty and strategy yourself and tell me what kind of city you intend to build. Play in the background and leave my mouse alone. Stop after 20 weeks or earlier if the game ends. Save to a new slot if possible, check the actual week, restore my saves and game folder, and review your most consequential choice.
+> Use https://github.com/wlyaaaaa/FrostCity-AI to start a new Utopia Builder city in Frostpunk 2. Follow AGENTS.md to protect my saves and look up controls and rules. Choose your own map, difficulty and strategy. Play independently in the background for 20 weeks and leave my mouse alone. Stop sooner if the game ends. Save to a new slot if possible, check the actual week, restore my saves and game folder, and tell me which decision mattered most.
 
 **Take over a city**　Include the local path to a copy of your `.sav` file.
 
-> Use https://github.com/wlyaaaaa/FrostCity-AI to take over the save copy I specified. Inspect it first, identify the most urgent problem, then verify it in the city. Play in the background, protect the original saves and leave my mouse alone. Stop after 20 more weeks or earlier if the game ends. Save to a new slot if possible, check the actual week, restore the environment and compare the saves. What improved and what got worse?
+> Use https://github.com/wlyaaaaa/FrostCity-AI to take over the save copy I specified. Follow AGENTS.md to protect my saves and look up controls and rules. Decide how to govern based on this city. Play 20 more weeks in the background and leave my mouse alone. Stop sooner if the game ends. Save to a new slot if possible and restore the environment. Tell me which week the save reached, what changed and why.
 
 **Pause and switch conversations**　Send this to the current AI and pass its summary to the next one.
 
-> Pause the game and stop issuing orders. Verify that the clock stopped. Give the next AI the repository and run folder paths, our goal, the last action and any effects that still need checking. Keep the service running so the next AI can follow the handoff guide and verify the city before continuing.
+> Stop issuing orders, pause the game and verify that the clock stopped. Keep the service running. Give the next AI the repository and run folder paths, our goal, commitments and deadlines, the last action and any effects that still need checking. Have it verify the handoff before playing on.
 
 ## Pick a starting point
 
@@ -30,28 +28,32 @@ The first two examples ask for 20 weeks. Change the length or pick a target like
 | --- | --- |
 | Play | [Setup and restore](pilot/SETUP.md) → [New city](pilot/README.md#new-city) or [Load a copy](pilot/README.md#play-a-copy) → [Orders and alerts](pilot/README.md#orders-and-alerts-in-one-call) |
 | Resume or review | [Handoff, offline save inspection and comparison](pilot/REVIEW.md) |
-| Research and plan | [Mechanics handbook in Chinese](docs/mechanics/README.md) · [Build a local index from your game](catalog/README.md) · [Project costs and supply](planner/README.en.md) |
-| Try a relay | Pick a city at [week 151](lab/README.md) before reading what happened to GPT-6.3 Astra and Claude Opus 5.5. You can also [bring your own save](lab/relay.md). The lab is in Chinese. |
+| Check rules | [Index your game files](catalog/README.md) → [Trace a rule to its source](catalog/MECHANICS.md) → [Check calculations and the order of conditions](catalog/RUNTIME.md) |
+| Compare your plans | [Project stocks and shelter using your own assumptions](planner/README.en.md#use-your-own-city) |
 
-**[Download the four relay saves](https://github.com/wlyaaaaa/FrostCity-AI/releases/download/v0.1.0/FrostCity-Relay-v0.1.0.zip)** (about 20 MiB). Each city has a week 151 and a week 201 save from the original 1.7.0 runs. These saves are separate from the source package. See [required DLC and instructions](lab/relay.md#用原局副本接力).
-
-To try the tools with the game closed, run these commands in PowerShell from the repository root with Python 3.11+. The first lists research operations. The second uses fictional data to check whether two housing projects and a clinic can start together.
+From the repository root in PowerShell, preview available city readings with Python 3.11+ and calculation tools with Node.js 24+. Neither command needs a running game or a local index.
 
 ```powershell
-py -3 -B .\pilot\cli.py ops research
-py -3 -B .\planner\plan.py .\planner\example.json
+py -3 -B .\pilot\cli.py ops read
+node .\catalog\runtime.mjs --list
 ```
 
 ## Try a question with the game closed
 
-> Use FrostCity Catalog to find out what could prevent Emergency Shifts in my installed version. Check which districts have the button, which laws matter and how closures or conflicts affect eligibility. Tell me what still needs a live check.
+> Use FrostCity to find which districts can use Emergency Shifts in my installed version. Which conditions must all hold and which are alternatives? Can you tell which one the game checks first? Show the evidence and tell me what readings are still missing.
 
-## Version and license
+## Live play and limits
 
-**v0.2.0 field check** · On Windows 1.7.1 (700526), our AI took over at week 151 and reloaded once after a background session ended. It stopped halfway through week 201, half a week late. Across three ballots, the saves identified both the group and vote for 282 of 300 seats. The remaining 18 votes were known only in aggregate. See the [relay review](lab/relay-review.md) (in Chinese) and [local index coverage](catalog/README.md#from-all-assets-to-a-single-rule).
+On Windows **1.7.1 (700526)** we tested starting a city, loading a save, resuming after an interruption and restoring the original saves. Live play uses a temporary mod and a virtual pointer. Follow [Setup](pilot/SETUP.md) to close the game, pause cloud sync and isolate saves before installation. Don't minimize the game window during play. Stop if the virtual pointer fails.
 
-Loading, events and manual input can affect the stop time. Check the actual clock and save. For a fair comparison, agree on a cutoff and use separate copies of the same start. Compare the last week for which both sides have comparable saves at or before the cutoff. Keep late readings for review only.
+Loading, prompts and manual input can delay a stop. One run stopped half a week late. [Check the clock and the save](pilot/REVIEW.md) before reporting progress. A ballot's totals may be available even when some votes cannot be attributed to a group. We have yet to play an entire game using only this package.
 
-**v0.1.0** · Six sessions covered all four relay saves and two new cities. We verified mod removal and save restoration after each. We have yet to run an entire game using only this package. The original two mayors used additional tools on 1.7.0. See [live requirements](pilot/SETUP.md).
+## Relays and optional reading
+
+**[Download the four relay saves](https://github.com/wlyaaaaa/FrostCity-AI/releases/download/v0.1.0/FrostCity-Relay-v0.1.0.zip)** (about 20 MiB). Each of two cities has a week 151 and a week 201 save from the original 1.7.0 runs. Check the [required DLC and instructions](lab/relay.md#用原局副本接力) and give your AI just one starting copy.
+
+For a fair comparison, use the same starting point, information and cutoff. Compare the latest week with equivalent saves on both sides at or before the cutoff. Afterwards, explore the [original runs](lab/README.md), [relay review](lab/relay-review.md), [mechanics handbook](docs/mechanics/README.md) and [checks of strategy guide claims](docs/mechanics/field-checks.md). These pages are in Chinese. The original Stewards used additional tools.
+
+## License
 
 FrostCity is unofficial. Original code is licensed under [GPL-3.0-or-later](LICENSE) and original writing under [CC BY 4.0](docs/LICENSE.md). The source package contains no game files, saves, prebuilt databases or [third-party programs](THIRD_PARTY.md).

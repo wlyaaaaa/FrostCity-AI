@@ -4,6 +4,8 @@
 
 Pilot lets a local AI observe Frostpunk 2 and submit specific player actions. You choose the objective and who makes decisions. Pilot has no strategy script. Pilot began on 1.7.0. The latest Windows PC checks used Utopia Builder on `1.7.1 - 700526`.
 
+**Independent play.** Pick operations that fit the current assignment. Example values illustrate syntax. Pilot's `info`, `act` and `urgent` levels affect waits and interruptions. They do not rank city policies. For a prompt, `hint:true` requests the game's own preview. Decide for yourself whether to act and which option to take.
+
 | I want to… | Start here |
 |---|---|
 | Find an operation before launching anything | `py -3 -B cli.py ops`, then `py -3 -B cli.py ops research` or `py -3 -B cli.py ops read` |
@@ -54,11 +56,14 @@ Read `ui` with `where:{}` again. Three pages were observed with the same button 
 
 ### New city
 
-From the main menu, check for `UtopiaBuilderButton`. Here is an example of **staged review**. Substitute your own choices. Defaults include Extreme, all five story slots, Tesla and volcanic weather, with Survivor and Serenity off. Check DLC and availability. Set `stories` to an array of zero-based slots for a subset. The creator currently expects five visible slots even when selecting a subset. Choose three distinct available community button names from `Symbiosis`, `Dominion`, `Solidarity`, `Competition`, `Change`, `Tradition`. An optional `faction` needs `row` (1–4), `side` (`Left` or `Right`) and exact localized `name`.
+From the main menu, check for `UtopiaBuilderButton`. To review each page, substitute the three chosen community names and difficulty below. Set stories and mode switches for this run. **Check the result after each command.** Omitted settings use Pilot's defaults, which may differ from your intended setup.
 
 ```powershell
-py -3 -B cli.py run '{"op":"opening","communities":["Symbiosis","Solidarity","Change"],"difficulty":"Normal","tesla":false,"volcanic":false}'
+py -3 -B cli.py run '{"op":"opening","communities":["<first>","<second>","<third>"],"difficulty":"<difficulty>"}'
 ```
+
+- Choose three distinct available community button names from `Symbiosis`, `Dominion`, `Solidarity`, `Competition`, `Change`, `Tradition`. An optional `faction` needs `row` (1–4), `side` (`Left` or `Right`) and exact localized `name`.
+- Choose `Easy`, `Normal`, `Hard` or `Extreme`. Pilot defaults to Extreme, all five story slots, Tesla (`tesla`) and volcanic weather (`volcanic`) enabled, Survivor (`survivor`) and Serenity (`serenity`) disabled. Use `true` or `false` for each switch. Check DLC and availability. Set `stories` to an array of zero-based slots for a subset. The creator currently expects five visible slots even when selecting a subset.
 
 If a modal covers the communities, map or challenge page, the same service retains the draft. Inspect `{"op":"ui","where":{},"labels":true}`. For the first-run “New content” notice with “Got it” as its only option, click that button once using its current path and guard. Review permission, purchase, overwrite and multiple-choice prompts separately.
 
@@ -118,7 +123,9 @@ If reconnecting without a running service, `py -3 -B cli.py serve --city` starts
 
 1. [Isolate the saves](SETUP.md), [connect](#prepare-one-run), [load the copy](#play-a-copy) and [attach](#already-in-a-city). Inspect the [clock and prompts](#orders-and-alerts-in-one-call) and [city resources](#reading-the-city). Resolve the front prompt, make your own decisions and verify their effects.
 2. This exercise uses the displayed week. Aim for week 161 first. [Save to a new slot](#saving-under-ai-control) at weeks 161, 171, 181 and 191. Request a pause as soon as week 201 begins and save the final state. If you lose office early, report the actual week, the reason shown and your last save.
-3. Set `at` to the next **absolute week**, including any fraction. `goal` only affects the time budget. To play 50 full weeks from a particular instant, add 84,000 to the starting `clock.ticks` and divide by 1,680 for `at`. Starting at 151.5 gives 201.5.
+3. Set `at` to the next **absolute week**, including any fraction. To play 50 full weeks from a particular instant, add 84,000 to the starting `clock.ticks` and divide by 1,680 for `at`. Starting at 151.5 gives 201.5.
+
+In `pace.py`, `goal` and `hours` only calculate time budgets. The defaults of week 500 and 5 hours set no deadlines. For timed relays, supply the assigned target week, hours and actual `start` time in Unix seconds. Keep the same start across run folders. This budget does not stop the clock.
 
 Use this example when you have control, `UserPaused` is the only pause reason, orders are allowed and the HUD is clear. If already running, omit `"plan":[{"op":"play"}],`. Choose a future target.
 
@@ -146,7 +153,7 @@ A plan may include the normal `frost` action after the wait. Supply current cell
 
 - `_if` and `_expect` are lists of conditions before and after each operation. Each condition names an optional `read` (default `world`), optional `args`, a `path`, comparison `is` and `value`. A path uses dot-separated fields, zero-based list indices, or a unique `field=value` filter. Boolean filters use `True` and `False`. Supported comparisons are `== != > >= < <= contains`. In postconditions `$result` selects the step result. `$brief` provides a derived city view. `_byTicks` is the last allowed game tick for each input in the step. A step may have changed the game before a later check fails.
 - `watch` waits for every condition in `when` for at most `seconds`. `until` observes for a bounded time and returns early at the given `week`, on pause or on a new signal. Both accept a minimum notification severity of `info`, `act` or `urgent`. Use `watch` before a conditional action. The end of an `until` timeout proves nothing about availability.
-- `supply` compares an expected replenishment with the first possible gap. For example, `{"op":"supply","resource":"Core_FoodResource","job":"<construction ref>","margin":240}` uses an active job in the selected city and allows one extra day. Use the resource ID from `world.resources[].stock` and either `job` or `arrive` (absolute game ticks). To target another city pass its component ref as `city`. The link replaces the previous estimate for that city and resource. Negative spare ticks mean the supply may arrive too late. Check actual production or delivery, then send the same resource and city with `clear:true`. This records an estimate only.
+- `{"op":"supply","resource":"<resource ID>","job":"<construction ref>"}` compares an expected replenishment with the first possible gap. Set your own `margin` in ticks (default 0, 240 per day). Use the resource ID from `world.resources[].stock` and either `job` or `arrive` (absolute game ticks). To target another city pass its component ref as `city`. The link replaces the previous estimate for that city and resource. Negative spare ticks mean the supply may arrive too late. Check actual production or delivery, then send the same resource and city with `clear:true`. This records an estimate only.
 - A plan returns `done`, `changes`, a sequence number and, on a stop, the remaining steps and most recent attempted input. `ok` confirms the programmed checks only. Inspect the observed results. A vanished panel does not prove a policy passed. An expired action with an uncertain receipt must be checked against the world.
 
 The default notification window for both waits starts at the beginning of the plan. This includes events observed by earlier steps. An explicit `until.after` starts after that sequence number. A new alarm during a gesture can interrupt the rest of the plan.
@@ -184,12 +191,12 @@ With `at` and `hold:true` the game checks the clock and tries to press Pause onc
 
 - `stopReason:"target"` sets `watchPassed:true`. Other reasons are `signal`, `timeout` and `paused` (the clock was already stopped). Even on `ok:false`, the clock may have stopped or passed the target. If the final clock is missing, [reconcile receipts](#interruptions-records-and-shutdown) first.
 - `heartbeat` means the game lost the service heartbeat and canceled the timed order. A service still online will try one ordinary pause if time is running. Even if that succeeds, pace reports `ok:false`. If the service exited, time may keep running. Check the clock first.
-- `reachedNow` checks the target on readback. `stoppedTicks` records the first confirmed pause. Compare it with `targetTicks` for the actual difference. `inTargetWeek` checks only the week. Timed success requires a pause press in this order, reaching the target within its week and a final clock still paused at the same tick with `UserPaused` in `clock.reasons`. Leave time before critical deadlines.
+- `reachedNow` checks the target on readback. `stoppedTicks` records the first confirmed pause. Compare it with `targetTicks` for the actual difference. `inTargetWeek` checks only the week. Timed success requires a pause press in this order, reaching the target within its week and a final clock still paused at the same tick with `UserPaused` in `clock.reasons`.
 - Without `hold`, `at` appends a `watch` only. For a conditional action, put a native `watch` before it. Timed pauses default to `urgent` severity.
 
 Alternatively use `py -3 -B cli.py run '{"op":"pause","targetTicks":270480,"seconds":60,"severity":"act","play":true}' --wait 0` and check `result ID`. This is the same week 161 order from manual pause. Use only one entry point. A timed pause must end the plan. Omit `play` when already running. Check the last step’s `result.reason` and `result.clock`. A completed job can still indicate a signal or timeout.
 
-For a timed session, `goal` defaults to week 500 and `hours` to 5. `leftSec` and `secPerWeek` describe the remaining budget. Pilot looks for the opening plan before the first recorded city arrival or clock reading, including after long menu setup. Pass the original Unix timestamp in seconds as `start` when changing run folders. Use `excluded` for the cumulative seconds to subtract. Adding `limitHours` uses the Start press followed by loading in the same job unless you supply `start`. Pass the returned `crossing` back on successive reads to bound when the clock reached the goal.
+For a timed session, `leftSec` and `secPerWeek` describe the remaining [budget](#week-151-to-week-201). Pilot looks for the opening plan before the first recorded city arrival or clock reading, including after long menu setup. Use `excluded` for the cumulative seconds to subtract. Adding `limitHours` uses the Start press followed by loading in the same job unless you supply `start`. Pass the returned `crossing` back on successive reads to bound when the clock reached the goal.
 
 ## Reading the city
 
@@ -242,11 +249,11 @@ Use the following independent steps with current district indices. When manually
 | Close the selected district panel | `{"op":"close_district","i":14}` |
 | Stop the district | `{"op":"district_enabled","i":14,"enabled":false}` |
 | Enable district electrification | `{"op":"district_power","i":14,"enabled":true}` |
-| End emergency shifts | `{"op":"ability","i":11,"ability":"EmergencyShifts_DistrictAbility","active":false}` |
+| Use the selected ability | `{"op":"ability","i":11,"ability":"<ability ID>","active":true}` |
 
 Both district toggles stop without pressing if the requested state already matches or the current state is unknown. Check the switch, deactivation reasons and output. For a mast or pillar upgrade, use `{"op":"upgrade_grid","i":9,"ability":"<visible ability ID>"}`. A result of `started:true` confirms a construction start. Recheck the completed upgrade and capacity in `energy`.
 
-Check `district` and the button tooltip before using an ability. Emergency shifts can increase output, reduce trust and cause deaths and injuries. Omit `active` to start them. For a standard district ability button, Pilot presses, releases and clicks once. It then checks `active` on the same ability in the same district. If the button is checked but the ability is still idle, do not click again. Inspect `unresolved.ability`, any prompts and the district's output.
+Check `district` and the button tooltip for effects and costs, including possible changes to output, trust or casualties. Set `active:false` only for abilities that can be switched off. For a standard district ability button, Pilot presses, releases and clicks once. It then checks `active` on the same ability in the same district. If the button is checked but the ability is still idle, do not click again. Inspect `unresolved.ability`, any prompts and the district's output.
 
 With that panel open, run `{"op":"read","name":"abilities","buttons":true}`. Compare `buttonChecked` with `active` and `phaseName`. For an inactive ability, `unlockFailures` and `costFailures` can show the game's requirements and costs that were not met. Missing fields mean unknown. Empty lists do not prove activation.
 
@@ -285,7 +292,9 @@ On the unobstructed map, run `focus_wild` with a current territory or site `ref`
 
 Check `panels` for named labels, economic entries and button candidates. Use the displayed exploration time and team cost for the order. `state.explorationWeeks` is a base duration. An absent label or icon means the value is unknown. Independent panels are scanned when visible and named in the active pause reasons. Use `alerts` for choices or `expedition` with the same territory ref to dispatch separately. If selection fails, inspect the visible pin, panel title and current selection. A site's internal name can differ from its story assignment.
 
-Check `state.wilds.localWeather` in `brief.json` for the storm front and `wilds` for each actor. A remote site can be blocked weeks before the city whiteout. On a built outpost row, `weather` and `deactivationReasons` describe the post. Check `siteWeather` and `siteDeactivationReasons` for its pin, then `choiceWeather` and `choiceDeactivationReasons` for the story or digging action. A weather tag alone cannot establish a block. When the storm clears, check unfinished exploration for manual redispatch and verify outpost production and connectivity.
+Check `state.wilds.localWeather` in `brief.json` for the storm front and `wilds` for each actor. A remote site can be blocked weeks before the city whiteout. On a built outpost row, `weather` and `deactivationReasons` describe the post. Check `siteWeather` and `siteDeactivationReasons` for its pin, then `choiceWeather` and `choiceDeactivationReasons` for the story or digging action. A weather tag alone cannot establish a block or confirm eligibility.
+
+With `explored:false`, `inProgress:false` and positive `progress`, exploration is unfinished and stopped. If you decide to resume, check the current dispatch button. Outposts may restart automatically. Verify production and connectivity separately.
 
 For digging reports, use `alerts` and `choose` at each step. Expand the expedition group, focus the marked expedition with its arrow, then inspect the pin if the report did not open directly. Read the site title and choices again after advancing a page. Check `choices[].enabled`, `tooltip`, `preview` and any `checkOnScreen` gaps. A hint can return the existing preview or try a hover. If no action is visible, inspect the current panel again. Compare the digger count before dispatch, after dispatch and on return. A preview describes the offer. Only the result and subsequent balances establish the outcome.
 
@@ -468,7 +477,7 @@ Inspect the enabled `SaveGameButton`. Click it once with its current path and gu
 
 For `NewSaveButton`, use `"expect":{"class":"WBP_KBM_SaveGameInputModal_C"}`. The button can remain visible underneath. Check the new-save title, displayed name and Save or Cancel options before choosing.
 
-**Live checks of the individual steps.** For the first takeover, Escape on a separate background desktop opened the menu and Pilot created the new save. In a second run with a new city of 8,000, Pilot opened the menu in the background via `IA_PausePanel` without switching windows. Confirming a blank name created a new manual save. The 1.7.1 save showed a housing district under construction and the deduction of 40 heatstamps and 200 prefabs. Both checks predate `save.py`.
+**Live checks of the individual steps.** For the first takeover, Escape on a separate background desktop opened the menu and Pilot created the new save. In a second run with a new city, Pilot opened the menu in the background via `IA_PausePanel` without switching windows. Confirming a blank name created a new manual save. The 1.7.1 save retained the construction in progress and its costs. Both checks predate `save.py`.
 
 Only new slots were tested. Never target an existing save. A blank name can appear as `NONE`. Wait for writing to finish, copy the new file outside the game and run folders, then verify the city, save type, week and ticks with `py -3 -B checkpoint.py "$saveCopy"`. When going back, distinguish duplicate `BackButton` controls by their current guards. If a required control is missing or typing is required, hand over to the player. If only an autosave is available, report its actual saved point and any later gap. A closed panel, a lost connection or a service shutdown cannot prove a save or game exit.
 

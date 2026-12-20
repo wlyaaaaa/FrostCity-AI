@@ -4,6 +4,8 @@
 
 Run the examples in PowerShell 7 from the repository root. Keep the run folder, reports and saves private. For a save alone, skip to [Identify the checkpoint](#identify-the-checkpoint). The offline commands never connect to the game.
 
+**Taking over independently from a save?** Give `checkpoint.py` only the assigned starting copy. Compare it with saves from your own run. Leave another mayor's run folder, choices and later outcomes for review afterwards. For an ongoing session follow the handoff below to reconcile completed actions, pending inputs, commitments and deadlines.
+
 ## Switch conversations while the city stays open
 
 1. Agree who controls the game. Stop issuing plans. If a plan is still running, use `py -3 -B .\pilot\cli.py stop`. This requests an interruption. **The clock can still run.** Look up the original plan with `py -3 -B .\pilot\cli.py result $jobId`. Check the last input and any pending request before sending anything else.
@@ -14,9 +16,9 @@ Run the examples in PowerShell 7 from the repository root. Keep the run folder, 
 py -3 -B .\pilot\handoff.py $env:PILOT_HOME
 ~~~
 
-3. Leave the service attached for the incoming conversation. Pass along the repository and run folder paths, the player's current goal and limits, the last checked operation and job ID, any unverified effect, and the next question to investigate. Keep the previous operator idle. Supply the paths and goal separately when using this example.
+3. Leave the service attached for the incoming conversation. Pass along the repository and run folder paths, the player's current goal and limits, the last checked operation and job ID, any unverified effect, commitments and deadlines. Keep the previous operator idle. The incoming AI decides what to do next. If the player wants advice, keep it separate from pending orders. Supply the paths and goal separately when using this example.
 
-> Read the Pilot guide and run handoff.py on this run folder. Check the clock, prompts and last input. The queue may already include the district. Verify it before spending again. Tell me what is paused and what remains uncertain. Wait for control before issuing orders.
+> Read the Pilot guide and run handoff.py on this run folder. Check the clock, prompts, last input and outstanding requests. Tell me what is paused and what remains uncertain. Wait for control before issuing orders.
 
 4. In the new shell set `$env:PILOT_HOME` to that same folder. Run `handoff.py` again. Inspect `service.ageSeconds`, `current`, `queued`, `inflight`, `stopRequested` and `pauseRecord`. A service heartbeat ages during long jobs. If it is stale or missing, check the service before reconnecting. Never start a second operator or clear a pending request by deleting files. Use the [recovery guide](SETUP.md) if the service or game closed.
 5. With the service connected, no outstanding write and control returned, check the live clock and alerts. Only for the reviewed owner pause above, clear the handoff **without starting time**. For a repair or initial pause, use the recorded kind and the real resolution. A conversation change alone never authorizes resumption.
@@ -102,7 +104,9 @@ Use matching save versions or **1.7.0 → 1.7.1** in that order. We checked that
 
 The playthrough ID survives a reload. For each action, voting or death history readable in both saves, the earlier records must match the start of the later list. If records conflict, shrink or add events before the earlier save, `historyMismatch` withholds changes and identifies the list in `history`. A branch or a shortened log can cause this. Matching histories still leave room for a branch, especially when a history is in `skipped`.
 
-**Who backed the proposal?** For the clearest breakdown, save while paused just before voting and again as soon as voting finishes. Compare copies of those saves. When the interval adds votes, `changes.latestVote` covers the last one. See `changes.votingHistory` for the totals of all new votes.
+**Who backed the proposal?** Keep configured attitudes, negotiation forecasts and actual votes separate. For the clearest breakdown, save while paused just before voting and again as soon as voting finishes. Compare copies of those saves. When the interval adds votes, `changes.latestVote` covers the last one. See `changes.votingHistory` for the totals of all new votes.
+
+To distinguish **negotiation stance, chance of voting for the bill and the recorded vote**, run `py -3 -B .\pilot\checkpoint.py "$earlier" "$later" --ballot` on the same pair of saves. [Check the ballot](../catalog/RUNTIME.md#ballot) against the policies, promises and group conditions. A pending agenda may still have delegate records from the previous vote.
 
 For in-game names, build a [Catalog facts database](../catalog/README.md) for the same game build in your preferred language. Pass the returned `$facts` path to `--facts` from the repository root.
 

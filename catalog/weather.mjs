@@ -2,6 +2,7 @@
  * beside their referenced effects. A tooltip alone is not a modifier. */
 import { Reader, check } from './archive.mjs';
 import { header } from './properties.mjs';
+import { economy } from './economy.mjs';
 
 const kinds = new Map([
   ['PXTemperatureLevel','temperature-level'], ['PXTemperatureConfig','temperature-config'],
@@ -189,7 +190,57 @@ function decode(pkg,obj,r,kind) {
   return [at,kind,value];
 }
 
+// Continue after district repair (31). The five positions match the named
+// PXHeatAllocationSetup in saves. Preserve omission separately from zero.
+function districtHeat(pkg,obj,b) {
+  const fields = header(new Reader(b,4)).filter(f=>!f.zero).map(f=>f.index);
+  if (!fields.includes(41)) return;
+  const r = new Reader(b,economy(pkg,obj,b).end);
+  const ref = type=>check(pkg.ref(r.i32())?.type===type,'heat setup reference');
+  const map = read=>{ check(!r.i32(),'setup removals'); list(r,read); };
+  for (const i of fields.filter(n=>n>=32 && n<41)) {
+    if (i===32) { expect(r,'0'); map(()=>ref('Class')); }
+    if (i===33) {
+      const layout = slots(r);
+      check(['0','0,1'].includes(layout),'setup priority');
+      expect(r,'0'); ref('PXPriorityCategory');
+      if (layout==='0,1') {
+        const cost = slots(r);
+        check(['1','1,2'].includes(cost),'setup cost');
+        expect(r,'0'); r.i32();
+        if (cost==='1,2') map(()=>{ ref('PXResource'); r.i32(); });
+      }
+    }
+    if (i===34) r.take(20);
+    if (i===35) for (const f of header(r).filter(f=>!f.zero)) {
+      check(f.index<3,'setup proximity');
+      if (f.index===2) r.byte();
+      else map(()=>{ ref('PXCellProximityType'); if (f.index) { expect(r,'0'); r.i32(); } });
+    }
+    if (i>=36 && i<=38) ref(['PXDistrictExpansionType','PXEfficiencyType','PXEnhancementGroup'][i-36]);
+    if (i===39) list(r,()=>ref('PXStatusType'));
+    if (i===40) r.take(r.u32()*20);
+  }
+  const at = r.p, setup = {};
+  const keys = ['hasHeatLevel','hasHeatAllocation','alwaysAuto','ignoreRequirements','priority'];
+  for (const {index,zero} of header(r)) {
+    check(index<keys.length,'unknown heat setup field');
+    const v = zero ? 0 : index===4 ? r.i32() : r.byte();
+    check(index===4 || v<=1,'invalid flag');
+    setup[keys[index]] = index===4 ? v : !!v;
+  }
+  check(Object.keys(setup).length,'empty heat setup');
+  return [at,'heat-setup',setup];
+}
+
 export function* weather(pkg,obj,b) {
+  if (obj.type==='PXDistrictType') {
+    try {
+      const row = districtHeat(pkg,obj,b);
+      if (row) yield row;
+    } catch { /* Preserve district fields decoded before the optional setup. */ }
+    return;
+  }
   const kind = kinds.get(obj.type);
   if (!kind) return;
   try {

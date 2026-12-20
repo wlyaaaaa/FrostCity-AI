@@ -4,6 +4,8 @@
 
 Pilot 让本机 AI 读取《冰汽时代 2》的当前画面和城市信息，按玩家能用的操作下达指令。玩法、预测和取舍留给玩家或 AI。面向 Windows PC 理想国建设者。项目起于 1.7.0，本次实测版本为 `1.7.1 - 700526`。
 
+**独立执政**　按本局目标选操作即可。示例里的参数只演示用法。遇到 `info`、`act`、`urgent`，把它们当作工具的提醒级别。它们会影响等待和中断，不能代表游戏规定的轻重缓急。查看弹窗选项用 `hint:true`，得到的是游戏预览。自己判断是否行动、选哪一项。
+
 | 要办的事 | 入口 |
 |---|---|
 | 游戏不开，先看能做什么 | `py -3 -B cli.py ops` 列出操作，`py -3 -B cli.py ops research` 按操作或模块名过滤，`py -3 -B cli.py ops read` 列出能读的数据 |
@@ -55,14 +57,14 @@ py -3 -B cli.py run '{"op":"click","where":{"name":"ConfirmButton","guard":"<当
 
 ## 新建城市
 
-确认主菜单有 `UtopiaBuilderButton`。下面演示逐页选择，**每条命令执行后先核对结果**。选择哪些社群、地图和理想由玩家或 AI 决定。
+确认主菜单有 `UtopiaBuilderButton`。逐页选择时，先把下列占位符替换为所选社群和难度，按本局决定填入故事和模式开关。**每条命令执行后先核对结果。** 省略参数会采用工具默认值，可能与本局意图不同。
 
 ```powershell
-py -3 -B cli.py run '{"op":"opening","communities":["Symbiosis","Solidarity","Change"],"difficulty":"Normal","tesla":false,"volcanic":false}'
+py -3 -B cli.py run '{"op":"opening","communities":["<社群一>","<社群二>","<社群三>"],"difficulty":"<难度>"}'
 ```
 
 - 社群按钮可从 `Symbiosis`、`Dominion`、`Solidarity`、`Competition`、`Change`、`Tradition` 中选三个不同且可用的。指定起始派系时传 `faction`，包含 `row`（1 到 4）、`side`（`Left` 或 `Right`）和界面原文 `name`。
-- 难度支持 `Easy`、`Normal`、`Hard`、`Extreme`。省略相关参数时用最高难度、全部五个故事，开启特斯拉和火山天气，关闭生存者与宁静模式。指定部分故事可传从 0 开始的 `stories` 编号数组。即使只选部分故事，当前工具也要先识别五个故事位。核对扩展包和锁定情况。
+- 难度支持 `Easy`、`Normal`、`Hard`、`Extreme`。工具默认最高难度、全部五个故事，开启特斯拉（`tesla`）和火山天气（`volcanic`），关闭生存者（`survivor`）与宁静模式（`serenity`）。各开关填 `true` 或 `false`。指定部分故事可传从 0 开始的 `stories` 编号数组。即使只选部分故事，当前工具也要先识别五个故事位。核对扩展包和锁定情况。
 - 返回的 `maps` 列出当前可见的地图卡。核对 `selected`、`available`、`locked` 和 `paywalled`。若要转动地图栏，可给 `scroll` 传未居中地图卡的 `where.path`，再用 `{"op":"opening_next"}` 重读。
 
 首次进入社区、地图或挑战页若出现遮挡，草稿仍在同一个服务里。先用 `{"op":"ui","where":{},"labels":true}` 看前台内容。仅在确认是“新内容”说明、唯一可选项是“明白了”时，使用该按钮的路径和校验值单击。遇到授权、购买、覆盖或多选确认，另行判断。
@@ -129,7 +131,9 @@ py -3 -B cli.py run '{"op":"attach"}'
 
 1. 按[安装指南](SETUP.zh-CN.md)隔离存档，[连上游戏](#连上游戏)并[载入副本](#载入副本)，[进城接管](#接手已载入的城市)。先看[时钟和弹窗](#读局面和弹窗)及[资源](#预算供暖和伤亡)。处理最前面的事件，按城市需要下单，核对结果。
 2. 这次练习按游戏显示的周数计。在第 161、171、181、191 周各[新建存档](#ai-继续后台操作)。进入第 201 周就请求暂停并保存终局。提前下台则记录实际周数、画面给出的原因和最后存档。
-3. `at` 填下一次要停的**绝对周数**，可填小数。`goal` 只算时间预算。若要求从眼下再走满 50 周，给起始 `clock.ticks` 加 84,000，再除以 1,680 得到 `at`。例如从 151.5 周起算，走满 50 周是 201.5 周。
+3. `at` 填下一次要停的**绝对周数**，可填小数。若要求从眼下再走满 50 周，给起始 `clock.ticks` 加 84,000，再除以 1,680 得到 `at`。例如从 151.5 周起算，走满 50 周是 201.5 周。
+
+`pace.py` 的 `goal` 和 `hours` 只算时间预算，默认第 500 周和 5 小时，不能用作本局截止条件。限时接力时，可传本局的目标周、限时小时数和实际开始时刻 `start`（Unix 秒）。换运行目录仍沿用原起点。预算不会自动停表。
 
 下例适用于**由你操作、只剩 `UserPaused` 且没有停单或遮挡**时。若时钟已在走，删去 `"plan":[{"op":"play"}],`。目标必须在未来。
 
@@ -174,7 +178,7 @@ py -3 -B cli.py run '[{"op":"pause"},{"op":"budget"},{"op":"read","name":"time"}
 - `stopReason` 为 `target` 时 `watchPassed:true`。`signal`、`timeout`、`paused` 分别表示出现信号、等候到期、发现时钟已停。即使 `ok:false`，游戏也可能已经暂停或越过目标。没有新时钟先按[中断和交接](#中断和交接)查回执。
 - `heartbeat` 表示游戏读不到有效的服务心跳，定时暂停已中断。若服务仍在线且时钟在走，它会尝试一次普通暂停。即使停住，pace 仍报 `ok:false`。若服务已经退出，游戏可能继续走时。先查实际时钟。
 - 关闭事件可能立即恢复走时。把普通弹窗的单击 `choose` 放在 `plan` 最后，配上 `at` 和 `hold:true`。游戏在点选的同一帧就开始检查停点，回读选项时也能暂停。选择回执里的 `receipt.weekStart` 表示计时已开始。长按、指定后续文字或需要先核对条件时仍分步执行。若见 `checkTimedPause:true`，先查时钟和弹窗，选择和暂停都有可能已经生效，别重发。临近目标周尽早降速，暂停仍可能晚几刻。
-- `reachedNow` 看回读时是否达到目标。`stoppedTicks` 记首次确认暂停的刻数，`inTargetWeek` 只看周数，和 `targetTicks` 比才知道相差几刻。定时暂停成功还需本次发出暂停、到达目标且未越周，最终 `clock.ticks` 与停表刻数相同、`clock.paused` 为真且 `clock.reasons` 含 `UserPaused`。关键工程提前留出开工时间。
+- `reachedNow` 看回读时是否达到目标。`stoppedTicks` 记首次确认暂停的刻数，`inTargetWeek` 只看周数，和 `targetTicks` 比才知道相差几刻。定时暂停成功还需本次发出暂停、到达目标且未越周，最终 `clock.ticks` 与停表刻数相同、`clock.paused` 为真且 `clock.reasons` 含 `UserPaused`。
 - 不加 `hold` 时 `at` 只追加 `watch`。需等条件满足才操作时，在同一组命令中先放 `watch`，指定 `when` 和 `seconds`。仅观察可用 `until`。紧急程度从低到高为 `info`、`act`、`urgent`，定时暂停默认 `urgent`。
 
 也可直接用 `py -3 -B cli.py run '{"op":"pause","targetTicks":270480,"seconds":60,"severity":"act","play":true}' --wait 0`，再查 `result ID`。这是从手动暂停起步、目标第 161 周的同一操作，必须是计划最后一步。走时中省略 `play`。核对最后一步的 `result.reason` 和 `result.clock`，任务完成也可能是遇到提示或超时。两种入口只发一种。
@@ -221,7 +225,7 @@ py -3 -B cli.py run '{"op":"options","kind":"sites","match":{"built":true}}'
 
 - `budget` 对照选中城市的需求、实际满足量和库存。资源的 `stock`、`change`、`periodDays`、`supply`、`demand`、`stockpileDemand` 口径不同。检查对应需求的 `required`、`fulfilled`、`balance`，库存和变化都为零仍可能短缺。对照 `sampleTicks` 和 `sampleDelta` 看实际变化。
 - `housing.homelessPeople` 按人计，`shelterUnits` 按住房需求单位计。`ifOneStops` 只推演一座大区停止运作的后果，估算依据缺失看 `capacityIssue`。食物里的 `gapWeekRange` 估算何时不够用，`nextBuild` 指最快的在建项目，未必产粮。实际缺口看 `unmetNow`。
-- `{"op":"supply","resource":"Core_FoodResource","job":"<在建项目引用>","margin":240}` 把所选城市的预计补给与首次可能出现的缺口比较，额外预留一天。用 `world.resources[].stock` 里的资源 ID。`job` 与预计到达时刻 `arrive` 二选一，后者按绝对游戏刻数填。其他城市要传组件引用 `city`。同城同资源的新估计会替换旧值，余量为负表示可能赶不上。实际生产或送达后用同一资源和城市加 `clear:true` 清除。此操作只记录估算。
+- `{"op":"supply","resource":"<资源 ID>","job":"<在建项目引用>"}` 把所选城市的预计补给与首次可能出现的缺口比较。`margin` 是自定的提前量，默认 0，240 刻为一天。用 `world.resources[].stock` 里的资源 ID。`job` 与预计到达时刻 `arrive` 二选一，后者按绝对游戏刻数填。其他城市要传组件引用 `city`。同城同资源的新估计会替换旧值，余量为负表示可能赶不上。实际生产或送达后用同一资源和城市加 `clear:true` 清除。此操作只记录估算。
 - `energy` 加 `allCities:true` 查其他可见城市。核对 `heat.residential` 的居民人数和实际热度。热度 0 表示未启用，1 到 3 有严重暴露风险，5 到 6 较暖。热度 4 本身只触发 `info` 提醒，不随适应性基石改变。另查 `heat.adaptationStatus`、实际居住状况、无家可归人口、户外天气和工作区。总供热量不能证明每个住宅都暖。
 - 计数器变化保存在 `death-hud.jsonl`。区分 `firstPositiveDisplay` 的实际显示和 `firstPositiveSource` 的计数来源。先核对统计期，不能把动画过程逐次相加。天气预测与风险提醒只用于判断何时再看一次。
 
@@ -236,7 +240,7 @@ py -3 -B cli.py run '{"op":"options","kind":"sites","match":{"built":true}}'
 
 ### 区域技能有没有生效
 
-先看 `district` 和技能按钮的提示。应急班次会提高产量，也可能降低信任、造成伤亡。用当前区号替换示例里的 11。`{"op":"ability","i":11,"ability":"EmergencyShifts_DistrictAbility"}` 开启应急班次，加 `"active":false` 结束。普通区域技能按钮会完整按下、松开和点击一次，随后核对同区同一技能的 `active`。按钮已勾但技能仍空闲时，别再按，先看 `unresolved.ability`、弹窗和该区实际产出。
+先看 `district` 和技能按钮的提示，核对产量、信任、伤亡等影响和代价。用当前区号替换示例里的 11，填入所选技能的 ID。`{"op":"ability","i":11,"ability":"<技能 ID>","active":true}` 使用技能，`"active":false` 只适用于可关闭的技能。普通区域技能按钮会完整按下、松开和点击一次，随后核对同区同一技能的 `active`。按钮已勾但技能仍空闲时，别再按，先看 `unresolved.ability`、弹窗和该区实际产出。
 
 保持区域面板打开，读 `{"op":"read","name":"abilities","buttons":true}`，对照按钮勾选 `buttonChecked`、实际开关 `active` 和阶段 `phaseName`。未开启时，`unlockFailures`、`costFailures` 分别列出游戏提示的资格和费用问题。缺字段表示没读到，空列表也不能证明技能已生效。
 
@@ -267,6 +271,8 @@ py -3 -B cli.py run '{"op":"power_path","source":9,"target":0}'
 ### 霜地和运输
 
 用 `frostland` 的 `enter:true` 进入，`false` 返回。`wilds` 查地点，用新鲜的 `ref` 交给 `focus_wild` 打开面板。核对选中地点、天气、预计时间和可用队伍。派遣与召回用 `expedition`。挖掘报告用 `alerts` 和 `choose` 逐页读，挖掘队与探索队分开核对。
+
+白幕过境时分开看当地天气、探索进度和前哨运转。当地转晴不能证明已能出发。`explored:false`、`inProgress:false` 且 `progress` 大于零，表示探索未完成且已停止。若决定继续，按现场按钮核对能否重新派队。前哨可能自动复工，另查实际产量和连接。
 
 1. `trail_plan` 传站点引用，核对 `exits` 里可用的出口。用 `trail_preview` 传 `ref` 和出口引用 `start`。从站点向城市画时加 `fromSite:true`。地块编号不能充当出口引用。
 2. 看 `trail_tool` 接受了哪几段，没画完也可能已有价格。核对 `trail_quote` 的 `order.ends`、`order.trail.marker`、时间、资源和队伍数。只想接到中间节点时，明确传目标坐标 `junction`。要放弃用 `trail_discard`。
@@ -339,7 +345,7 @@ py -3 -B cli.py run '{"op":"ui","labels":true}'
 
 点击 `NewSaveButton` 时用 `"expect":{"class":"WBP_KBM_SaveGameInputModal_C"}`。按钮仍可能在底层显示。看清“新存档”标题、显示的存档名和“保存游戏”“取消”选项再决定。
 
-**逐步操作实测**　首次接手旧城时，在独立后台桌面按 Esc 打开菜单，再用 Pilot 新建存档。第二次新开的地平线城市有 8,000 人。Pilot 用 `IA_PausePanel` 在后台直接打开菜单，无须切窗。新建时留空名称并确认，读回的 1.7.1 手动档中有一座在建居住区，已扣除 40 暖券和 200 个预制件。这两次没有使用 `save.py`。
+**逐步操作实测**　首次接手旧城时，在独立后台桌面按 Esc 打开菜单，再用 Pilot 新建存档。另一次新开局中，Pilot 用 `IA_PausePanel` 在后台直接打开菜单，无须切窗。新建时留空名称并确认，读回的 1.7.1 手动档保留了当时的在建项目和扣款。这两次没有使用 `save.py`。
 
 只测试过新建槽位，不要选择已有存档。空名新档在列表里可显示为 `NONE`。等写入完成，把新增文件复制到游戏和运行目录之外，再用 `py -3 -B checkpoint.py "$saveCopy"` 核对城市、存档类型、周次和刻数。返回时用当前 `guard` 区分同名的 `BackButton`。缺可用按钮或必须输入文字时，交给玩家操作。若只有自动存档，按实际保存到的时刻汇报，单列后面的进度差。关掉面板、服务断开都不能证明存好或游戏已退出。
 

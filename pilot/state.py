@@ -180,7 +180,7 @@ def _city_events(ref, city, old, week, opening):
         if _num(n) and _num(before) and n < before:
             yield report(k, f"{k} fell {before:g} -> {n:g}", edge=True)
         elif k=="population" and _num(n) and _num(before) and n>before:
-            yield report(k, f"Population rose {before:g} -> {n:g}. Check housing and needs.", edge=True)
+            yield report(k, f"Population rose {before:g} -> {n:g}.", edge=True)
     homeless = city.get("homeless")
     temp = city.get("temperatureC")
     first = None
@@ -193,7 +193,7 @@ def _city_events(ref, city, old, week, opening):
     if _num(homeless) and homeless > 0:
         message = f"Housing allocation reports {homeless:g} without a home. Check actual exposure and shelter balance."
         if first is not None:
-            message += f" Review outdoor frost risk by game week {first} at {temp:g} C. Rule applicability unconfirmed."
+            message += f" Pilot outdoor frost review point: W{first} at {temp:g} C. Rule applicability unconfirmed."
         else:
             message += " Outdoor frost timing unknown."
         yield report("homeless", message, "urgent" if exposed else "act", pressure=homeless,
@@ -515,7 +515,7 @@ def _utopia(name, now, old):
         detail = ", ".join(f"{k} {old[k]} -> {now[k]}" for k in changes)
         yield _event(key + ":balance", f"{name}: Utopia {detail}", edge=True, current=now)
     if now.get("scoreReached"):
-        yield _event(key + ":score", f"{name}: Utopia score reached. Check Enact Utopia.", current=now)
+        yield _event(key + ":score", f"{name}: Utopia score reached. Score alone cannot confirm eligibility to enact.", current=now)
     elif now.get("scoreReached") is False and old.get("scoreReached"):
         yield _event(key + ":below", f"{name}: Utopia score no longer reached.", edge=True, current=now)
     if _changed(old, now, "dominant"):
@@ -531,7 +531,7 @@ def _politics(p, old):
         left = r.get("weeksLeft")
         name = r.get("topic") or r.get("outcome") or "Research"
         if r.get("active") and r.get("anyInProgress") is False:
-            yield _event("research:idle", "No research in progress. Check available topics.",
+            yield _event("research:idle", "No research in progress.",
                          previousTopic=before.get("topic"))
         elif r.get("active") is False and r.get("anyInProgress"):
             yield _event("research:inactive", "Research in progress but inactive. Check the panel.")
@@ -609,8 +609,8 @@ def _frontier_weather(w, old):
                     progress = row.get("progress")
                     if _num(progress) and progress > 0 and row.get("storm") is False:
                         yield _event(key + ":resume", f"{label}: unfinished exploration, local storm clear. "
-                                     "Review dispatch to resume.", ref=ref, progress=progress)
-                hint = ("Check expedition eligibility. Redispatch interrupted teams manually."
+                                     "Not in progress. Resuming may require manual dispatch.", ref=ref, progress=progress)
+                hint = ("Clear local weather alone cannot confirm expedition eligibility."
                         if row.get("storm") is False else "Check expedition status.")
             else:
                 hint = "Recheck site controls."
@@ -720,7 +720,7 @@ def _wilds(w, old):
             elif group == "territories" and first.get("inProgress") and item.get("inProgress") is False:
                 condition = item.get("weather", "local weather unknown")
                 yield _event(key, f"{_map_label(item)}: exploration stopped ({condition}). "
-                             "Check dispatch again to resume.", edge=True, ref=ref,
+                             "Resuming may require manual dispatch.", edge=True, ref=ref,
                              current=_pick(item, "progress explored difficulty " + _LOCAL_WEATHER))
             elif first.get("inProgress") and item.get("inProgress") is False:
                 yield _event(key, f"{group} | {label} stopped. Check outcome.", edge=True, ref=ref)

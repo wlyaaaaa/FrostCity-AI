@@ -57,8 +57,8 @@ choiceDeactivationReasons refer to the story or digging choice's own actor.
 Missing is unknown. A storm can be visual only.
 Check siteDeactivationReasons for the site and deactivationReasons for the
 built post. Recheck the actual controls on focus_wild. After weather clears,
-redispatch interrupted expeditions manually and check automatic outpost
-recovery against production, other stops and the connection.
+resuming an interrupted expedition may require manual dispatch. Check automatic
+outpost recovery against production, other stops and the connection.
 
 For transport, open a colony's city card, call transfer_open(p, "people" or
 "resources"), inspect the actual labels and paths in transfer_view(p), adjust

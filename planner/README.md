@@ -2,31 +2,17 @@
 
 [English](README.en.md)
 
-给出工程的完工周和工期，Planner 倒推出开工周，把同一周要花的资源合并扣一次，再看移民到来时的住所、粮食等缺口。玩家或本地 AI 提出方案，程序只算这一份方案。它只读输入的 JSON，无需安装游戏、部署模组、读取存档或联网。
-
-## 先算两次
-
-在仓库根目录用 PowerShell 和 Python 3.11+ 运行。第一条读[示例](example.json)，第二次只把每周预制件净增量从 20 改成 15，改动留在内存里。
-
-~~~powershell
-py -3 -B .\planner\plan.py .\planner\example.json
-
-$scenario = Get-Content -Raw -Encoding utf8 .\planner\example.json | ConvertFrom-Json
-$scenario.resources.prefabs.change = 15
-$scenario | ConvertTo-Json -Depth 10 | py -3 -B .\planner\plan.py -
-~~~
-
-示例是为演示计算编的数值，不能拿来当建筑报价或实战记录。
-
-| 看哪一周 | 每周净增 20 | 每周净增 15 |
-| --- | --- | --- |
-| 第 32 周，两处住房和一座诊所同时开工 | 60 + 20 × 2 = 100 个预制件，刚好付清。另付 80 暖券，余 5 | 只有 90 个预制件。住房要 80，诊所要 20，合起来差 10，停在扣款前 |
-| 第 35 周，住房完工，同周来 2,000 人 | 6,200 人需 100 单位住所，可用 98，缺 2。粮食还剩 30 | 工程取舍未定，后面不再推算 |
-| 第 36 周 | 粮食每天净减 5，第 6 天用完，第 7 天缺 5 | 同上 |
+由玩家或 AI 决定要算什么。Planner 可以只算库存变化，也能从目标完工周和工期倒推出开工周，合并同一时刻的支出，跟踪人口和住所缺口。它只读输入的 JSON，无需安装游戏、部署模组、读取存档或联网。
 
 ## 换成自己的城市
 
-复制示例到仓库外，或让本地 AI 将一份 UTF-8 JSON 送到标准输入（参数 `-`）。同一次推演只填同一座城、同一时刻的读数。时间都按游戏周计，可以用小数。`now` 是当前周，`until` 是推演终点，包含当天。想用相对时间可以把现在定为第 0 周。
+在仓库根目录用 PowerShell 和 Python 3.11+ 运行。把自己的 UTF-8 JSON 文件路径交给 `py -3 -B .\planner\plan.py`，也可以用 `-` 从标准输入读取。下例只算资源 A 一周后的库存，结果是 8。
+
+~~~powershell
+'{"now":0,"until":1,"resources":{"A":{"stock":10,"change":-2,"periodDays":7}}}' | py -3 -B .\planner\plan.py -
+~~~
+
+同一次推演只填同一座城、同一时刻的读数。时间都按游戏周计，可以用小数。`now` 是当前周，`until` 是推演终点，包含当天。想用相对时间可以把现在定为第 0 周。比较方案时，按同一个起点分别算，什么都不改也能单独算一份。
 
 | 字段 | 填法 |
 | --- | --- |
@@ -39,7 +25,7 @@ $scenario | ConvertTo-Json -Depth 10 | py -3 -B .\planner\plan.py -
 
 **数据从哪里来**　从游戏界面或 [Pilot](../pilot/README.zh-CN.md) 取数。Pilot 原始城市行的 `stock` 下有同名的数量、变化、周期和上限字段，可取所需资源行，保留 `resourceId` 也可以。若用汇总视图 `resources`，只取上表列的字段，把 `limits` 改为 `limit`。游戏时钟 `gameTimeTicks` 除以 1,680 得周数。一次库存结算包含多少天，以这局的读数为准。
 
-核对缺粮时的实际需求和供应。库存归零后，变化量为零也可能还有人挨饿。缺少周期或净变化时，可以观察完整结算前后的库存，排除一次性消费，再估算。住房系数、工期和价格可参考[本地查询](../catalog/README.zh-CN.md)和[机制手册](../docs/mechanics/README.md)，再用本局需求和建造预览校正。只知道已满足多少需求时，仍需另查空余容量。
+核对缺粮时的实际需求和供应。库存归零后，变化量为零也可能还有人挨饿。缺少周期或净变化时，可以观察完整结算前后的库存，排除一次性消费，再估算。住房系数、工期和价格可按[本地查询](../catalog/README.zh-CN.md)找配置，再用本局需求和建造预览校正。只知道已满足多少需求时，仍需另查空余容量。
 
 ## 读结果
 
@@ -50,3 +36,23 @@ $scenario | ConvertTo-Json -Depth 10 | py -3 -B .\planner\plan.py -
 - `costsCovered` 只说明列出的开工费付得起。正常节点的 `stock` 为扣款后库存。另查 `housing.short` 和 `updates`。
 
 `updates` 汇总从上一节点到本次扣款前的结算。库存触底、满仓的周次分别为 `emptyAt`、`fullAt`。首次未满足的周次为 `firstUnmetAt`，本段缺量和溢出量分别为 `unmet`、`overflow`。缺量不会变成下段的欠账。程序不模拟地块、队伍、疾病、供暖、资格或随机事件，也不会自动改工期或选择先盖哪一项。
+
+## 可选算例 · 比较两种产量
+
+第一条读[虚构示例](example.json)，第二次只把每周预制件净增量从 20 改成 15，改动留在内存里。示例只演示计算。项目组合、费用和工期由你按本局填写。
+
+~~~powershell
+py -3 -B .\planner\plan.py .\planner\example.json
+
+$scenario = Get-Content -Raw -Encoding utf8 .\planner\example.json | ConvertFrom-Json
+$scenario.resources.prefabs.change = 15
+$scenario | ConvertTo-Json -Depth 10 | py -3 -B .\planner\plan.py -
+~~~
+
+| 看哪一周 | 每周净增 20 | 每周净增 15 |
+| --- | --- | --- |
+| 第 32 周，两处住房和一座诊所同时开工 | 60 + 20 × 2 = 100 个预制件，刚好付清。另付 80 暖券，余 5 | 只有 90 个预制件。住房要 80，诊所要 20，合起来差 10，停在扣款前 |
+| 第 35 周，住房完工，同周来 2,000 人 | 6,200 人需 100 单位住所，可用 98，缺 2。粮食还剩 30 | 工程取舍未定，后面不再推算 |
+| 第 36 周 | 粮食每天净减 5，第 6 天用完，第 7 天缺 5 | 同上 |
+
+需要作者的分析和其他算例时，再看[机制手册](../docs/mechanics/README.md)。

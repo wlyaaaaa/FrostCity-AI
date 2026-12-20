@@ -208,7 +208,74 @@ function decode(pkg,obj,b) {
   return rows;
 }
 
+// Direct calls only. Match all arguments through EX_EndFunctionParms.
+// Keep field references separate from constants, even for quest amounts.
+function call(pkg,b,at,fn) {
+  const r = new Reader(b,at+5), owner = pkg.ref(fn.outer)?.name;
+  const field = ()=>{
+    const opcode = r.byte();
+    if (opcode===0x17) return {self:true};
+    check(opcode<=1 && r.u32()===1,'variable');
+    const name = pkg.name(r.i32(),r.i32()), idx = r.i32();
+    check(pkg.ref(idx),'variable owner');
+    return {field:name,idx};
+  };
+  const literal = type=>{
+    const targetAt = r.p;
+    check(r.byte()===0x20,'object constant');
+    return {targetAt,...imported(pkg,r,type)};
+  };
+  const callee = fn.name;
+  if (owner==='PXUnlockUtils' && (callee==='SetUnlockActive' || callee==='IsUnlockActive')) {
+    if (callee==='SetUnlockActive') field();
+    field();
+    const target = literal('PXUnlockType');
+    let active;
+    if (callee==='SetUnlockActive') {
+      const code = r.byte();
+      check(code===0x27 || code===0x28,'boolean');
+      active = code===0x27;
+    }
+    if (r.byte()===0x16) return [at,'unlock-call',{callee,...target,active}];
+  } else if (owner==='PXQuestUtils' && callee==='AddResourceQuestObjective') {
+    field(); field();
+    const readText = ()=>{
+      if (b[r.p]!==0x29) return field();
+      r.byte();
+      const history = r.byte(), text = {};
+      check(history<=1,'text literal');
+      if (history) for (let i=0;i<3;i++) {
+        check(r.byte()===0x1f,'string literal');
+        const end = b.indexOf(0,r.p);
+        check(end>=0,'string boundary');
+        if (i===1) text.key = b.toString('utf8',r.p,end);
+        r.p = end+1;
+      }
+      return history ? text : undefined;
+    };
+    const title = readText(), detail = readText();
+    const city = field(), resource = b[r.p]===0x20 ? literal('PXResource') : field();
+    const amountAt = r.p, amount = b[r.p]===0x1d ? (r.byte(),r.i32()) : field();
+    if (r.byte()===0x28 && r.byte()===0x24) {
+      const mode = r.byte();
+      if (r.byte()===0x2a && r.byte()===0x16)
+        return [at,'quest-resource-call',{callee,title,detail,city,resource,amountAt,amount,mode}];
+    }
+  }
+}
+
 export function* unlocks(pkg,obj,b) {
+  if (obj.type==='Function') {
+    for (let i=0;(i=b.indexOf(0x68,i))>=0 && i+5<=b.length;i++) {
+      const fn = pkg.ref(b.readInt32LE(i+1));
+      if (fn?.type!=='Function') continue;
+      try {
+        const row = call(pkg,b,i,fn);
+        if (row) yield row;
+      } catch { /* Unsupported call argument. */ }
+    }
+    return;
+  }
   if (!/^PX(ResearchOutcome(Requirement)?|ResearchInjectionSetup|Unlock(Type|Requirement)|SetUnlockAction)$/.test(obj.type)) return;
   try { yield* decode(pkg,obj,b); }
   catch { /* Retain independent references when the complete layout is unknown. */ }

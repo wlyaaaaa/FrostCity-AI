@@ -4,21 +4,22 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 
 const usage = `node mechanics.mjs DB COMMAND [--limit N] [--offset N]
-  coverage [--by type|base|domain|kind|field]  (all groups by default)
+  coverage [--by type|base|domain|kind|field|export]  (all groups by default)
   list                                  (default 20 assets)
     Filters for either command:
-    --type TYPE --base BASE --domain DOMAIN --kind KIND --field FIELD --value TEXT
+    --type TYPE --export TYPE --base BASE --domain DOMAIN --kind KIND --field FIELD --value TEXT
+    --type matches primary assets. --export matches positive object types.
     --has body|header|data|fields|structures|references|referenceOnly|unread|notes
     --find TEXT   (path, field name, English or local text)
   trace ID_OR_PATH [--kind KIND] [--field FIELD] [--value TEXT]  (default 20 records)
     --value searches stored JSON on the same field or clue, including keys.
-    KIND includes field, empty-field, note, import, name and clue kinds.
-    Trace also supports incoming and gap (export without field or structure data).
+    KIND includes field, empty-field, note, import, soft, name and clue kinds.
+    Trace also supports incoming, unscanned and gap (scanned without field or structure data).
     Numeric IDs are local to this database. Use a path for ambiguous names.`;
 
 const print = row => console.log(JSON.stringify(row));
 const metrics = ['body','header','data','fields','structures','references','referenceOnly','unread','notes'];
-const groups = ['type','base','domain','kind','field'];
+const groups = ['type','base','domain','kind','field','export'];
 const fieldKind = `CASE WHEN value='null' OR json_type(value,'$.skipped') IS NOT NULL
   THEN 'empty-field' ELSE 'field' END`;
 // Some clue families mix reference-only groups with measured values.
@@ -28,6 +29,7 @@ const refsOnly = `CASE WHEN kind='story-conditions' THEN instr(value,'"ticks":')
   ELSE 0 END`;
 
 function domain(path) {
+  if (!path.startsWith('Frostpunk2/Content/')) return path.split('/Content/')[0];
   const parts = path.split('/').slice(2,-1);
   if (['DLC','Scenarios'].includes(parts[0])) parts.splice(0,2);
   return parts[0]?.match(/^(Configs|Blueprints.*)$/) ? parts.slice(0,2).join('/') : parts[0] || '(root)';
@@ -38,7 +40,7 @@ function category(kind, ref) {
   if (kind==='note' || kind==='table-layout-unknown') return 'notes';
   if (['empty-field','undeclared-slots','enum-label','gameplay-tag-row','story-tags',
        'vote-attitude','heat-level','state-label','unlock-key','diagram-node','diagram-link'].includes(kind)) return 'metadata';
-  if (ref || ['name','import','modifier-targets','effect-template','curve-binding','scenario-config','quest-link',
+  if (ref || ['name','import','soft','modifier-targets','effect-template','curve-binding','scenario-config','quest-link',
        'scenario-start','scenario-defaults','city-rules','scenario-script-pack','scenario-script-config',
        'scenario-goal','scenario-goal-config','injection-script-packs','injection-goals',
        'community-action-path','community-injection','community-action-injection','community-roster',
@@ -92,7 +94,35 @@ function tally(rows) {
   return counts;
 }
 
-function breakdown(db, rows, by) {
+// Attribute evidence to its own export, never to every child in an asset.
+// Older catalogs have package selection flags but no per-export scan record.
+const scanColumn = db => db.prepare("SELECT 1 FROM pragma_table_info('objects') WHERE name='scanned'").get()
+  ? 'scanned' : 'NULL';
+
+function exportsByType(db, rows, type) {
+  const kinds = db.prepare('SELECT DISTINCT kind FROM evidence').all().map(r=>r.kind);
+  const of = group => JSON.stringify(kinds.filter(k=>category(k)===group));
+  return db.prepare(`WITH selected AS (
+      SELECT asset_id,idx,type,${scanColumn(db)} scanned FROM objects
+      WHERE idx>0 AND asset_id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR type=?)
+    ), cluesByObject AS (
+      SELECT asset_id,idx,max(field) field,max(structure) structure,max(ref) ref FROM (
+        SELECT asset_id,idx,1 field,0 structure,0 ref FROM properties WHERE (${fieldKind})='field'
+        UNION ALL
+        SELECT asset_id,idx,0,kind IN (SELECT value FROM json_each(?)) AND NOT (${refsOnly}),
+          kind IN (SELECT value FROM json_each(?)) OR (${refsOnly}) FROM evidence
+      ) GROUP BY asset_id,idx
+    )
+    SELECT type AS export,count(DISTINCT s.asset_id) assets,count(*) exports,sum(scanned) scanned,
+      count(*) FILTER (WHERE field OR structure) withData,
+      count(*) FILTER (WHERE field) withFields,count(*) FILTER (WHERE structure) withStructures,
+      count(*) FILTER (WHERE ref AND NOT (field OR structure)) referenceOnly
+    FROM selected s LEFT JOIN cluesByObject USING(asset_id,idx)
+    GROUP BY type`).all(JSON.stringify(rows.map(a=>a.id)),type??null,type??null,of('structures'),of('references'));
+}
+
+function breakdown(db, rows, by, type) {
+  if (by==='export') return exportsByType(db,rows,type);
   if (by==='field') {
     return db.prepare(`SELECT name field,count(DISTINCT asset_id) assets,count(*) records,
       sum((${fieldKind})='empty-field') empty FROM properties
@@ -115,6 +145,7 @@ function breakdown(db, rows, by) {
 function browse(db, command, opt) {
   const all = db.prepare('SELECT * FROM assets').all();
   const ids = (sql,...args) => new Set(db.prepare(sql).all(...args).map(x=>x.asset_id));
+  const owners = opt.export && ids('SELECT DISTINCT asset_id FROM objects WHERE idx>0 AND type=?',opt.export);
   const matches = (opt.field || opt.value) && ids(`SELECT asset_id FROM (
       SELECT asset_id,name,${fieldKind} kind,value FROM properties
       UNION ALL SELECT asset_id,NULL,kind,value FROM evidence
@@ -126,14 +157,14 @@ function browse(db, command, opt) {
     WHERE ns='' AND (instr(lower(l.en),?) OR instr(lower(l.local),?))`,text,text,text);
   const selected = all.filter(a=>
     ['type','base'].every(k=>!opt[k] || (a[k] ?? '(none)')===opt[k]) &&
-    (!opt.domain || domain(a.path)===opt.domain) &&
+    (!opt.domain || domain(a.path)===opt.domain) && (!owners || owners.has(a.id)) &&
     (!matches || matches.has(a.id)) && (!text || a.path.toLowerCase().includes(text) || hits.has(a.id)));
   const rows = [...survey(db,selected,selected.length===all.length).values()].filter(a=>
     (!opt.kind || Object.hasOwn(a.kinds,opt.kind)) && (!opt.has || a[opt.has]));
   if (command==='list') return page(rows.sort((a,b)=>a.id-b.id),{matched:tally(rows)},opt);
   const files = db.prepare(`SELECT count(DISTINCT pack) packs,count(*) entries,
     sum(path LIKE '%.uasset') uassets,sum(path LIKE '%.umap') maps FROM files`).get();
-  const by = opt.by ?? 'type', results = breakdown(db,rows,by);
+  const by = opt.by ?? 'type', results = breakdown(db,rows,by,opt.export);
   results.sort((a,b)=>b.assets-a.assets || a[by].localeCompare(b[by]));
   page(results,{files,indexed:all.length,matched:tally(rows),by},{limit:results.length,...opt});
 }
@@ -151,8 +182,15 @@ function trace(db, target, opt) {
   const source = index.get(id);
   const file = db.prepare('SELECT path,pack,pos FROM files WHERE path=?');
   const entries = [file.get(path),file.get(path.replace(/\.(uasset|umap)$/,'.uexp'))].filter(Boolean);
-  const objects = new Map(db.prepare('SELECT idx,name,type,owner,pos FROM objects WHERE asset_id=? AND idx>0')
+  const objects = new Map(db.prepare(`SELECT idx,name,type,owner,pos,length,${scanColumn(db)} scanned
+    FROM objects WHERE asset_id=? AND idx>0`)
     .all(id).map(o=>[o.idx,o]));
+  const calls = new Map();
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='calls'").get())
+    for (const row of db.prepare('SELECT idx,at,ref,owner,package,binding FROM calls WHERE asset_id=?').iterate(id)) {
+      const {idx,at,...target}=row;
+      calls.set(idx+'#'+at,target);
+    }
   const records = [];
   for (const row of db.prepare(`SELECT idx,at,ordinal,name,type,value,${fieldKind} kind
     FROM properties WHERE asset_id=? ORDER BY idx,ordinal`).iterate(id)) {
@@ -162,11 +200,14 @@ function trace(db, target, opt) {
     records.push({idx,kind:'note',category:'notes',issue:kind,detail});
   for (const {idx,at,kind,value,ref} of db.prepare(`SELECT *,${refsOnly} ref FROM evidence
     WHERE asset_id=? ORDER BY idx,at,kind`).iterate(id)) {
-    records.push({idx,at,kind,category:category(kind,ref),value});
+    records.push({idx,at,kind,category:category(kind,ref),value,
+      target:kind==='call-reference' ? calls.get(idx+'#'+at) : undefined});
   }
   const withData = new Set(records.filter(r=>['fields','structures'].includes(r.category)).map(r=>r.idx));
-  for (const {idx,pos} of objects.values()) {
-    if (source.body && !withData.has(idx)) records.push({idx,kind:'gap',category:'gaps',uexpOffset:pos});
+  for (const {idx,pos,length,scanned} of objects.values()) {
+    if (scanned===0 || !(scanned??source.body))
+      records.push({idx,kind:'unscanned',category:'gaps',uexpOffset:pos,length});
+    else if (!withData.has(idx)) records.push({idx,kind:'gap',category:'gaps',uexpOffset:pos,length});
   }
   for (const {kind,other,incoming} of links) {
     const neighbor = index.get(other);
@@ -188,14 +229,15 @@ function trace(db, target, opt) {
   const gaps = source.body ? records.filter(r=>r.kind==='gap').length : null;
   const text = db.prepare(`SELECT (SELECT count(*) FROM texts WHERE asset_id=?) texts,
     (SELECT count(*) FROM slots WHERE asset_id=?) options`).get(id,id);
-  page(rows,{source,entries,exports:objects.size,gaps,...text,incoming:links.filter(l=>l.incoming).length},opt);
+  const scanned = scanColumn(db)==='NULL' ? null : [...objects.values()].filter(o=>o.scanned).length;
+  page(rows,{source,entries,exports:objects.size,scanned,gaps,...text,incoming:links.filter(l=>l.incoming).length},opt);
 }
 
 function main([file,command,...args]) {
   if (!file || file==='--help') return console.log(usage);
   const keys = ['limit','offset','field','kind','value'];
   if (command==='coverage') keys.push('by');
-  if (command!=='trace') keys.push('type','base','domain','find','has');
+  if (command!=='trace') keys.push('type','export','base','domain','find','has');
   const {values:o,positionals:p} = parseArgs({args,allowPositionals:true,
     options:Object.fromEntries(keys.map(k=>[k,{type:'string'}]))});
   if (!['coverage','list','trace'].includes(command) || p.length!==Number(command==='trace') ||

@@ -388,11 +388,41 @@ def history(b, field, struct_name):
     return b[q:end]
 
 
-def community_names(b):
+def active_imprints(record):
+    data = history(record, "Imprints", b"PXImprintState")
+    if number(data, 5) or number(data, 9) < 0:
+        raise ValueError("unknown imprint map")
+    pos, result = 13, []
+    for i in range(number(data, 9)):
+        name, pos = asset(data, pos)
+        # The first state spells out Active, IndicateUpcomingStateChange and
+        # Progress. Later states reuse all three property and type names.
+        if not i:
+            active = bool_field(data[pos:pos+129], "Active")
+            pos += 129
+        else:
+            if (data[pos+2:pos+10] != bytes(8) or data[pos+10] not in (0, 16)
+                    or data[pos+1] != data[pos+12] or number(data, pos+28) != 4):
+                raise ValueError("unknown imprint flags")
+            active = bool(data[pos+10])
+            pos += 38
+        if active:
+            result.append(name)
+    if pos != len(data):
+        raise ValueError("incomplete imprint map")
+    return sorted(result)
+
+
+def community_names(b, imprints=None):
     names = {}
     for _, _, guid, record in records(b, b"Community"):
         p, = fields(record, "Type")
         names[guid] = asset(record, p+34)[0]
+        if imprints is not None:
+            try:
+                imprints[names[guid]] = active_imprints(record)
+            except (ValueError, IndexError, struct.error):
+                pass  # Omit this list rather than claim there were no active imprints.
     return names
 
 
@@ -446,8 +476,45 @@ class Checkpoint(dict):
     vote_issue = "The saved council session could not be identified."
 
 
-def representatives(b):
-    names = community_names(b)
+def bool_field(data, name):
+    p, = fields(data, name)
+    q = p+len(name)+1
+    # BoolProperty may be a literal type name or a one-byte reference.
+    if data[q] == 0:
+        if not data.startswith(b"\0\r\0\0\0BoolProperty\0", q):
+            raise ValueError("unknown boolean type")
+        q += 17
+    if data[q+9] not in (0, 16):
+        raise ValueError("unknown boolean flags")
+    return bool(data[q+9])
+
+
+def vote_observation(b, p):
+    end = p+62+number(b, p+57)
+    details = b[p+62:end]
+    attitude, = re.findall(rb"EPXVoteAttitude::(\w+)\0", details)
+    t, = fields(details, "ResultTooltip")
+    text = details[t+41:t+41+number(details, t+36)]
+    # Empty FText differs from an unreadable key. Never export the text itself.
+    key = None
+    if text != bytes(4)+b"\xff"+bytes(4):
+        m = re.match(rb"\0{5}\x01\0{4}\x21\0{3}([0-9A-Fa-f]{32})\0", text)
+        if not m:
+            raise ValueError("unknown result tooltip")
+        key = m[1].decode()
+    # AyeChance and SeatScore belong to the representative, outside the details.
+    if not b.startswith(b"\0\x0a\0\0\0AyeChance\0", end) or number(b, end+38) != 4:
+        raise ValueError("unknown chance field")
+    chance, = struct.unpack_from("<f", b, end+43)
+    if not 0 <= chance <= 1:
+        raise ValueError("unknown chance scale")
+    if not b.startswith(b"\0\x0a\0\0\0SeatScore\0", end+47) or number(b, end+67) != 4:
+        raise ValueError("unknown seat score field")
+    return key, attitude.decode(), bool_field(details, "CanNegotiate"), chance, number(b, end+72)
+
+
+def representatives(b, observations=None, imprints=None):
+    names = community_names(b, imprints)
     seats = {}
     for p in fields(b, "voteResult"):
         if not b.startswith(b"Community\0", p-64):
@@ -466,17 +533,47 @@ def representatives(b):
         if key in seats:
             raise ValueError("duplicate representative")
         seats[key] = (result[1].decode().lower(), bool(voted))
+        if observations is not None:
+            try:
+                observations[key] = vote_observation(b, q)
+            except (ValueError, IndexError, struct.error):
+                pass  # Count missing details separately. The recorded vote is still usable.
     return seats
 
 
-def session_issue(b, vote):
+def council_session(b):
     p, = fields(b, "VotingHistory")
-    session = b[b.rindex(b"currentPhase\0", 0, p):p]
-    flag = session.index(b"HasFinishedVote\0")
-    if session[flag+(42 if session[flag+16] == 0 else 25)] != 16:
+    return b[b.rindex(b"currentPhase\0", 0, p):p]
+
+
+def session_agenda(session):
+    # The enum EPXSessionPhase::Agenda can also contain the string "Agenda".
+    p, = fields(session, "Agenda")
+    return assets(session, p+22, pairs=True)[0]
+
+
+def session_info(b, session):
+    phase, = re.findall(rb"EPXSessionPhase::(\w+)\0", session)
+    result = dict(phase=phase.decode(), finished=bool_field(session, "HasFinishedVote"),
+                  agenda=session_agenda(session))
+    try:
+        info = session[session.index(b"CurrentSessionInfo\0"):session.index(b"NextSessionInfo\0")]
+        p, = fields(info, "RequestedByCommunity")
+        guid = info[p+35:p+51]
+        q, = fields(info, "RequestedPolicy")
+        policy = None if info[q+26:q+46] == b"\x01"+bytes(19) else asset(info, q+26)[0]
+        requester = community_names(b).get(guid, "unresolved") if any(guid) else None
+        result.update(requested=bool_field(info, "Requested"), forced=bool_field(info, "Forced"),
+                      requestedByCommunity=requester, requestedPolicy=policy)
+    except (ValueError, IndexError, struct.error):
+        result["requestIssue"] = "Could not read the current session request."
+    return result
+
+
+def session_issue(session, vote):
+    if not bool_field(session, "HasFinishedVote"):
         return "The council has no finished vote for this session."
-    agenda, _ = assets(session, session.index(b"Agenda\0")+22, pairs=True)
-    if list(agenda.values()) != [vote["policy"]]:
+    if list(session_agenda(session).values()) != [vote["policy"]]:
         return "The council agenda no longer matches the last vote."
     for field, key in ((b"AyeCount", "aye"), (b"NayCount", "nay"), (b"HesitateCount", "other")):
         if number(session, session.index(field+b"\0")+len(field)+11) != vote[key]:
@@ -484,7 +581,7 @@ def session_issue(b, vote):
     return None
 
 
-def latest_vote(before, after, vote):
+def latest_vote(before, after, vote, retained=None):
     totals = {k: vote[k] for k in ("aye", "nay", "other")}
     size = sum(totals.values())
     result = dict(vote, status="unavailable", byCommunity=[], unknown=size, unassigned=totals)
@@ -495,7 +592,7 @@ def latest_vote(before, after, vote):
     if not seats or len(seats) != size:
         return dict(result, reason="The representative list does not match the vote size.")
     # Only a pre-vote copy on the ballot tick can identify the groups of replaced members.
-    original = getattr(before, "representatives", None) if before["ticks"] == vote["ticks"] else None
+    original = getattr(before, "representatives", None) if before and before["ticks"] == vote["ticks"] else None
     roster = original if original and len(original) == size else seats
     # Some complete saves retain explicit results with Voted unset. Require every
     # result to reconcile in that case. Never substitute Attitude or AyeChance.
@@ -514,6 +611,8 @@ def latest_vote(before, after, vote):
             continue
         row[choice] += 1
         remaining[choice] -= 1
+        if retained is not None:
+            retained[key] = choice
     if min(remaining.values()) < 0:
         return dict(result, reason="The representative votes exceed a recorded count.")
     unknown = sum(remaining.values())
@@ -526,7 +625,7 @@ def latest_vote(before, after, vote):
     return result
 
 
-def saved_choices(b, report):
+def saved_choices(b, report, ballot=False):
     for key, fn in (("communityActions", community_actions), ("votingHistory", votes)):
         try:
             rows = fn(b)
@@ -537,9 +636,14 @@ def saved_choices(b, report):
         except (ValueError, IndexError, struct.error):
             report["issues"].append("Unresolved "+key)
     try:
-        report.representatives = representatives(b)
+        report.observations = {} if ballot else None
+        report.imprints = {} if ballot else None
+        report.representatives = representatives(b, report.observations, report.imprints)
+        session = council_session(b)
         if report.get("votingHistory"):
-            report.vote_issue = session_issue(b, report["votingHistory"][-1])
+            report.vote_issue = session_issue(session, report["votingHistory"][-1])
+        if ballot:
+            report.session = session_info(b, session)
     except (ValueError, IndexError, struct.error):
         if report.representatives is None:
             report.vote_issue = "The representative records could not be read."
@@ -600,7 +704,7 @@ def dlc_names(header, key):
     return names
 
 
-def read_copy(file):
+def read_copy(file, *, ballot=False):
     data = file.read_bytes()
     pos = data.index(SIG)
     length = number(data,4)
@@ -629,7 +733,7 @@ def read_copy(file):
     report["ticks"] = number(b,b.index(b"ScaledTicks\0",p,p+256)+38)
     report["cities"] = cities(b,report["issues"])
     report["constructionInProgress"] = list(construction(b))
-    saved_choices(b, report)
+    saved_choices(b, report, ballot)
     for key, fn in (("activeQuestIds", active_quests), ("specialCauseDeaths", special_causes),
                     ("deathEventLog", lambda data: meter_log(data, report["ticks"]))):
         try:
@@ -734,6 +838,86 @@ def compare(before, after):
     return dict(result, status=status, elapsedTicks=after["ticks"]-before["ticks"], changes=changes, skipped=skipped)
 
 
+def ballot_observations(after, retained, groups):
+    def votes_for(count):
+        return dict(seats=count.total(), actual={k: count[k] for k in ("aye", "nay", "other", "unknown")})
+
+    counts, chances = {}, {}
+    for identity, choice in retained.items():
+        name = identity[0]
+        if identity not in after.observations:
+            group = groups[name]
+            group["unreadableDetails"] = group.get("unreadableDetails", 0)+1
+            continue
+        signature = name, after.observations[identity], after.representatives[identity][1]
+        counts.setdefault(signature, Counter())[choice] += 1
+    for (name, (key, attitude, can, chance, score), voted), count in counts.items():
+        groups[name]["observed"].append(dict(
+            resultTooltipKey=key, attitude=attitude, canNegotiate=can, ayeChance=chance, seatScore=score,
+            savedVoted=voted, **votes_for(count)))
+        chances.setdefault(chance, Counter()).update(count)
+    return [dict(ayeChance=c, **votes_for(chances[c])) for c in sorted(chances, reverse=True)]
+
+
+def ballot_report(before, after, community):
+    """Use only retained, reconciled votes for the Catalog ballot comparison."""
+    if not hasattr(after, "session"):
+        raise ValueError("Could not identify the saved council session")
+    out = dict(after.session, snapshotTicks=after["ticks"], ticks=None, current=None, currentSource=None)
+    if before:
+        pair = compare(before, after)
+        if pair["status"] not in ("compared", "sameTick"):
+            raise ValueError("Cannot pair ballot saves: "+pair["status"])
+        added = pair["changes"].get("votingHistory")
+        out["newVotes"] = len(added) if added is not None else None
+        out["earlierTicks"] = before["ticks"]
+    if len(out["agenda"]) == 1:
+        (law, proposed), = out["agenda"].items()
+        active = after.get("activePolicies", {}).get(law)
+        out.update(law=law, proposed=proposed, activeAtSave=active)
+        # A successful vote can already have changed the active policy.
+        if not out["finished"]:
+            out.update(current=active, currentSource="sessionSave" if active else None)
+        elif out.get("newVotes") == 1:
+            policy = before.get("activePolicies", {}).get(law)
+            out.update(current=policy, currentSource="earlierSave" if policy else None)
+
+    seats = after.representatives
+    groups = {name: dict(community=name, seatsAtSave=n, observed=[])
+              for name, n in Counter(k[0] for k in seats if k[0]).items()}
+    if not out["finished"]:
+        # During negotiations even explicit results and tooltip keys can belong to the last vote.
+        out.update(status="unfinished", reason="Check the negotiation panel for the current forecast.")
+    elif not after.get("votingHistory") or after.vote_issue:
+        out.update(status="unavailable", reason=after.vote_issue)
+    else:
+        vote = after["votingHistory"][-1]
+        retained = {}
+        source = before if out.get("newVotes") == 1 else None
+        tally = latest_vote(source, after, vote, retained)
+        out.update(ticks=vote["ticks"], status=tally["status"])
+        out["council"] = {k: v for k, v in tally.items() if k not in ("byCommunity", "status")}
+        if tally["status"] != "unavailable":
+            for row in tally["byCommunity"]:
+                name = row["community"]
+                group = groups.setdefault(name, dict(community=name, seatsAtSave=0, observed=[]))
+                group["actual"] = {k: row[k] for k in ("aye", "nay", "other", "unknown")}
+            later = Counter(k[0] for k in seats if k[-1] > vote["ticks"])
+            for name, group in groups.items():
+                group["generatedAfterVote"] = later[name]
+            out["council"]["byAyeChance"] = ballot_observations(after, retained, groups)
+    for name, group in groups.items():
+        if name in after.imprints:
+            group["activeImprints"] = after.imprints[name]
+        if before and before.imprints and name in before.imprints:
+            group["earlierActiveImprints"] = before.imprints[name]
+    if community == "*":
+        return dict(out, byCommunity=[groups[k] for k in sorted(groups)])
+    if community not in groups:
+        raise ValueError("No matching community. Use --ballot without an ID to list groups.")
+    return dict(out, **groups[community])
+
+
 def fact_names(file):
     """Read only unique titles from a local Catalog facts database."""
     uri = Path(file).resolve().as_uri() + "?mode=ro"
@@ -763,6 +947,14 @@ def add_fact_names(data, names):
         label(latest, "policy")
         for row in latest["byCommunity"]:
             label(row, "community")
+    if "agenda" in data:
+        for row in data.get("byCommunity", [data]):
+            label(row, "community")
+        if title := names.get(("community", data.get("requestedByCommunity"))):
+            data["requestedByCommunityName"] = title
+        for key in ("current", "proposed", "activeAtSave", "requestedPolicy"):
+            if title := names.get(("policy", data.get(key))):
+                data[key+"Name"] = title
 
 
 if __name__=="__main__":
@@ -770,11 +962,17 @@ if __name__=="__main__":
     parser.add_argument("copy", type=Path)
     parser.add_argument("after", nargs="?", type=Path, help="second copy from the same playthrough")
     parser.add_argument("--facts", type=fact_names, metavar="DB", help="add policy and community names from Catalog")
+    parser.add_argument("--ballot", nargs="?", const="*", metavar="COMMUNITY",
+                        help="inspect council observations, optionally export one community for Catalog")
     args = parser.parse_args()
     try:
-        report = read_copy(args.copy)
-        if args.after:
-            report = compare(report, read_copy(args.after))
+        if args.ballot is not None:
+            before = read_copy(args.copy, ballot=True) if args.after else None
+            report = ballot_report(before, read_copy(args.after or args.copy, ballot=True), args.ballot)
+        elif args.after:
+            report = compare(read_copy(args.copy), read_copy(args.after))
+        else:
+            report = read_copy(args.copy)
         if args.facts:
             add_fact_names(report.get("changes", report), args.facts)
             sys.stdout.reconfigure(encoding="utf-8")

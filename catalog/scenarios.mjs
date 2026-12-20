@@ -15,7 +15,9 @@ const kinds = {
   PXDifficultyLevelConfig:'difficulty-config', ElbDlcItem:'dlc-injection',
   PXDataInjectionConfig:'injection-config', PXDataInjectionPack:'injection-pack',
   PXMapDataInjectionSetup:'map-injection', PXCityTypeDataInjectionSetup:'city-injection',
-  PXDifficultyLevelDataInjectionSetup:'difficulty-injection'
+  PXDifficultyLevelDataInjectionSetup:'difficulty-injection',
+  PXDifficultyLevelScriptPackItem:'difficulty-script',
+  PXOngoingActionValues:'ongoing-values', PXOngoingActionLimitRule_SizeBased:'ongoing-size'
 };
 
 const slots = r => header(r).filter(f=>!f.zero).map(f=>f.index);
@@ -90,6 +92,37 @@ function read(pkg,obj,r,fields,end) {
   }
   const pack = () => ref('PXScriptPack');
   const goal = () => ref('PXPlaythroughGoalType');
+  if (type==='PXDifficultyLevelScriptPackItem') {
+    const link = soft(pkg,b,r.p,end);
+    expect(layout==='0,1' && link);
+    r.take(20);
+    return {pack:link,key:name()};
+  }
+  if (type==='PXOngoingActionLimitRule_SizeBased') {
+    expect(layout==='0');
+    return {entries:map(()=>({size:r.i32(),limit:r.i32()}))};
+  }
+  if (type==='PXOngoingActionValues') {
+    // Preserve repeated times. Requirements on different entries with the
+    // same ticks are separate, and map order need not be dispatch order.
+    const value = {};
+    expect(fields.at(-1)===10);
+    for (const slot of fields) {
+      if (slot===0) value.trait = ref('PXTraitType');
+      else if (slot===1) value.modifiers = list(()=>ref('PXModifier',true));
+      else if (slot===2 || slot===5 || slot===8) value['slot'+slot] = r.i32();
+      else if (slot===4 || slot===7) value['slot'+slot] = ref('PXOngoingActionLimitRule_SizeBased',true);
+      else if (slot===6) value.branches = map(()=>{
+        const at = r.p;
+        expect(slots(r).join()==='0');
+        const ticks = r.i32();
+        expect(slots(r).join()==='0');
+        return {at,ticks,weeks:ticks/1680,requirements:list(()=>ref(/Requirement$/,true))};
+      });
+      else expect(slot===10);
+    }
+    return value;
+  }
   if (type==='PXScriptPack') {
     expect(/^(0,)?(1,)?(2,)?(3,)?5$/.test(layout));
     return {slots:fields,packs:fields.includes(0)?list(pack):undefined,

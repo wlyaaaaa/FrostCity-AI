@@ -3,6 +3,7 @@
  */
 import { Reader, check } from './archive.mjs';
 import { gamePath, packageData } from './package.mjs';
+import { tagTree } from './tag-query.mjs';
 
 export function header(r) {
   let index = 0, bits = 0, fragment;
@@ -216,6 +217,9 @@ export function stateRecords(pkg, object, b) {
 // Nested native records in declared scenario setup fields. Keep unknown
 // scalars as unsigned bit patterns, without assigning names, units or signs.
 const setupLayouts = new Map([
+  ['PXTraitNotificationAudioConfig', ['PXTraitNotificationAudioEvent',null]],
+  ['PXCommunityBatchData', ['u32','PXCommunityBatchType','u32',null,'time','time']],
+  ['PXGameDate', ['u32']],
   ['PXDistrictsToBuild', ['PXDistrictType','PXDepositCategory','u32']],
   ['PXSkipCommunitySetup', ['u32','imprints','u32']],
   ['PXSkipCheatTradeRouteSetup', ['byte',null,'u32']],
@@ -243,6 +247,7 @@ function setupRecord(pkg, kind, r, slots) {
     if (zero) nativeSlots[index] = {zeroMasked:true};
     else if (type === 'u32') nativeSlots[index] = {rawU32:r.u32()};
     else if (type === 'byte') nativeSlots[index] = {rawByte:r.byte()};
+    else if (type === 'time') nativeSlots[index] = {timeLayout:timeLayout(r)};
     else if (type === 'imprints') {
       const n = r.u32();
       check(n <= (r.b.length-r.p)/4, 'imprint count');
@@ -269,14 +274,40 @@ function setupRecord(pkg, kind, r, slots) {
 // These inherited slots have no cooked names. Require the entire native
 // suffix to match, including the trailer, before publishing any clues.
 function nativeTail(pkg, object, r, base, start, rest) {
-  const quest = base === 'PXQuest';
-  if (!quest && base !== 'PXStoryArc' && base !== 'PXParameterizedStoryArc') return [];
+  // PXPromiseQuest adds four sparse slots before its inherited quest data.
+  const promise = base === 'PXPromiseQuest', quest = base === 'PXQuest' || promise;
   const clues = [];
   function array(min, read) {
     const n = r.u32();
     check(n <= (r.b.length-r.p)/min, 'native array');
     return Array.from({length:n},read);
   }
+  if (base === 'PXFrostlandRandomizationPass') {
+    const at = r.p, fields = rest.filter(s=>!s.zero).map(s=>s.index-start);
+    if (!/^0,(2,)?(3,)?(4,)?(6,)?7,8,(9,)?10,11$/.test(fields.join())) return [];
+    const dimensions = [r.u32(),r.u32()], flags = {};
+    for (const i of fields) if (i>0 && i<7) flags[i] = r.byte();
+    const tiles = array(4,()=>{
+      const idx = r.i32(), ref = pkg.ref(idx), path = gamePath(pkg.ref(ref?.outer)?.name);
+      check(idx<0 && path && /^PXFrostland(Grid|Tile)Type$/.test(ref.type),'tile type');
+      return {idx,type:ref.type,name:ref.name,path};
+    });
+    // Multiple records may share coordinates. Keep their order and code
+    // without assuming orientation, a probability or a first-match rule.
+    const positions = array(3,()=>{
+      const parts = header(r);
+      check(parts.length===2 && parts[0].index===0 && parts[1].index===1,'position');
+      const code = parts[0].zero ? 0 : r.byte();
+      const pair = parts[1].zero ? [0,0] : [r.u32(),r.u32()];
+      check(pair.every((v,i)=>v<dimensions[i]),'grid bounds');
+      return {code,pair,zero:parts.filter(s=>s.zero).map(s=>s.index)};
+    });
+    const tags = fields.includes(9) ? array(8,()=>pkg.name(r.i32(),r.i32())) : undefined;
+    const slot10 = r.i32();
+    check(r.u32()===128 && r.p+132===r.b.length && !r.b.readInt32LE(r.p+128),'pass trailer');
+    return [[at,'frostland-grid-pass',{dimensions,flags,tiles,positions,tags,slot10}]];
+  }
+  if (!quest && base !== 'PXStoryArc' && base !== 'PXParameterizedStoryArc') return [];
   function requirements() {
     return array(4,()=>{
       const idx = r.i32(), ref = pkg.ref(idx);
@@ -286,7 +317,7 @@ function nativeTail(pkg, object, r, base, start, rest) {
   }
   for (const {index:slot,zero} of rest) {
     if (zero) continue;
-    const i = slot-start, at = r.p, info = {base,slot};
+    const i = slot-start-(promise ? 4 : 0), at = r.p, info = {base,slot};
     if (quest) {
       if (i===0 || i===1) {
         r.take(4);
@@ -328,6 +359,90 @@ function nativeTail(pkg, object, r, base, start, rest) {
   return clues;
 }
 
+function tagQuery(pkg, r) {
+  const result = {};
+  let tokens;
+  for (const {index,zero} of header(r)) {
+    if (zero) continue;
+    if (index === 0) result.version = r.byte();
+    else if (index === 1) {
+      const n = r.u32();
+      check(n < 10000 && n <= (r.b.length-r.p)/2, 'query tag count');
+      result.tags = Array.from({length:n}, () => {
+        const list = header(r).filter(f=>!f.zero);
+        if (!list.length) return null;
+        check(list.length === 1 && list[0].index === 0, 'query tag');
+        return pkg.name(r.i32(),r.i32());
+      });
+    } else if (index === 2) tokens = r.take(r.u32());
+    else if (index === 3 || index === 4) result[index === 3 ? 'label' : 'expression'] = r.string();
+    else throw Error('unknown query member');
+  }
+  result.tree = tagTree(tokens,result.tags,result.expression);
+  if (!result.tree) result.stream = !tokens ? 'omitted' : tokens.length ? 'unresolved' : 'empty';
+  return result;
+}
+
+// Native layouts can contain two independent queries. Keep the offset of
+// each verified struct. Bare descriptions may have no local token stream.
+export function* nativeTagQueries(pkg, b) {
+  for (const {index:at} of b.toString('latin1').matchAll(/\x01\x04\x01\x03|\x01\x09|\x80\x0b\x01/g)) {
+    try {
+      const query = tagQuery(pkg,new Reader(b,at));
+      if (query.tree && query.expression) yield [at,'tag-query',query];
+    } catch { /* A header match alone is insufficient. */ }
+  }
+}
+
+// Native condition groups use local child indices. Soft requirements instead
+// store a top-level object path with no import/export index.
+export function nativeConditions(pkg, object, b) {
+  const type = object.type;
+  if (!['PXDynamicModifierWithRequirements','PXDynamicModifierConfig',
+        'PXGeneratorModeRequirement','PXSoftStatusRequirement'].includes(type)) return;
+  const r = new Reader(b,4), slots = header(r), at = r.p;
+  const present = slots.filter(s=>!s.zero).map(s=>s.index).join();
+  const name = () => pkg.name(r.i32(),r.i32());
+  const children = pattern => {
+    const n = r.u32();
+    check(n <= (b.length-r.p)/4,'condition count');
+    return Array.from({length:n},()=>{
+      const idx = r.i32(), ref = pkg.ref(idx);
+      check(idx>0 && ref && pkg.ref(ref.outer)===object && pattern.test(ref.type),'condition child');
+      return {idx,type:ref.type,name:ref.name};
+    });
+  };
+  let result;
+  if (type === 'PXDynamicModifierConfig' && present==='2,4') {
+    const groups = children(/^PXDynamicModifierWithRequirements$/).map(x=>x.idx);
+    result = [at,'dynamic-modifier-config',{groups}];
+  } else if (type === 'PXDynamicModifierWithRequirements' && ['0,1,3,5','0,1,2,3,5'].includes(present)) {
+    const idx = r.i32(), ref = pkg.ref(idx), path = gamePath(pkg.ref(ref?.outer)?.name);
+    check(idx<0 && ref?.type==='PXDynamicModifierType' && path,'dynamic modifier');
+    const selector = tagQuery(pkg,r);
+    const requirements = present.includes('2') ? children(/Requirement$/) : undefined;
+    result = [at,'dynamic-modifier-group',{modifier:ref.name,path,selector,requirements,label:name()}];
+  } else if (type === 'PXGeneratorModeRequirement' && present==='0' ||
+             type === 'PXSoftStatusRequirement' && ['0,1','0,1,3'].includes(present)) {
+    const target = name(), path = gamePath(target), asset = name();
+    check(path && asset===target.split('/').at(-1) && !r.string(),'soft requirement');
+    const data = {asset,path,zeroSlots:slots.filter(s=>s.zero).map(s=>s.index)};
+    if (present.includes('1')) data.slot1 = r.byte();
+    if (present.includes('3')) {
+      check(!r.u32() && !r.byte(),'soft requirement text');
+      data.text = {ns:r.string(),key:r.string()};
+      r.string();
+    }
+    result = [at,'soft-requirement-reference',data];
+  } else return;
+  if (type.startsWith('PXDynamic')) {
+    check(r.u32()===128,'dynamic suffix');
+    r.take(128);
+  }
+  check(!r.u32() && r.p===b.length,'native condition trailer');
+  return result;
+}
+
 export function decode(pkg, object, b, fields) {
   const r = new Reader(b, object.name.startsWith('Default__') ? 0 : 4);
   const fname = () => pkg.name(r.i32(), r.i32());
@@ -354,23 +469,63 @@ export function decode(pkg, object, b, fields) {
       check(n < 10000, 'tag count');
       return Array.from({length:n}, fname);
     }
-    if (kind === 'GameplayTagQuery') {
-      const list = header(r).filter(f => !f.zero);
-      const result = {};
-      for (const {index} of list) {
-        if (index === 0) result.version = r.byte();
-        else if (index === 1) {
-          const count = r.u32();
-          check(count < 10000, 'query tag count');
-          result.tags = Array.from({length:count}, () => structure('GameplayTag'));
-        } else if (index === 2) r.take(r.u32());
-        else if (index === 3 || index === 4) result[index === 3 ? 'label' : 'expression'] = r.string();
-        else throw Error('unknown query member');
-      }
-      return result;
-    }
+    if (kind === 'GameplayTagQuery') return tagQuery(pkg,r);
     const slots = header(r), list = slots.filter(f => !f.zero);
     if (setupLayouts.has(kind)) return setupRecord(pkg,kind,r,slots);
+    const shape = list.map(s=>s.index).join();
+    if (kind === 'PXDialogueNodeChoiceInstancedData' && shape === '0,1,2') {
+      // Both requirement lists belong to this choice. Their roles may differ.
+      const groups = list.map(({index})=>{
+        const n = r.u32(), type = index === 2 ? /Action$/ : /Requirement$/;
+        check(n <= (b.length-r.p)/4,'dialogue count');
+        return Array.from({length:n},()=>{
+          const idx = r.i32(), ref = pkg.ref(idx);
+          if (!idx) return null;
+          check(idx>0 && ref && pkg.ref(ref.outer)===object && type.test(ref.type),'dialogue child');
+          return {idx,type:ref.type,name:ref.name};
+        });
+      });
+      return {requirements:groups.slice(0,2),actions:groups[2]};
+    }
+    if (kind === 'PXCommunicationChannelsDesiresPerChoiceArray' && shape === '0') {
+      const n = r.u32();
+      check(n <= (b.length-r.p)/7,'desire group count');
+      return Array.from({length:n},()=>{
+        check(r.take(3).toString('hex')==='800706','desire group');
+        return value({type:'ArrayProperty',inner:{type:'StructProperty',ref:'PXDesire'}});
+      });
+    }
+    if (kind === 'PXOperationCost' && (shape === '1' || shape === '1,2,3')) {
+      const time = timeLayout(r);
+      if (list.length>1) check(!r.u64() && !r.u64(),'nonempty cost data');
+      return {slot1:{timeLayout:time},zero:slots.filter(s=>s.zero).map(s=>s.index)};
+    }
+    // Match only complete empty native placeholders. These are not a source
+    // of active scenario settings. Resume at the next declared property.
+    if (kind === 'PXScenarioRuntimeSettings' && slots.length===15 && shape === '1,2,3,6,8,9,14') {
+      const emptyPath = () => check(fname()==='None' && fname()==='None' && !r.i32(),'scenario path');
+      check(r.take(3).toString('hex')==='800901','scenario header');
+      emptyPath();
+      check(r.take(6).toString('hex')==='800301800301','scenario members');
+      emptyPath();
+      check(!r.u32(),'scenario entry');
+      emptyPath(); emptyPath();
+      check(!r.u32() && r.take(2).readUInt16LE()===0x700,'scenario group');
+      emptyPath();
+      check(r.take(2).readUInt16LE()===0x500,'scenario options');
+      emptyPath(); emptyPath();
+      check(!r.u64(),'scenario suffix');
+      return {skipped:kind};
+    }
+    if (kind === 'PXGameContext' && slots.length===22 && shape==='18,19') {
+      check(r.take(3).toString('hex')==='800301' && !r.u32(),'game context');
+      return {skipped:kind};
+    }
+    if (kind === 'PXPromiseQuestParameters' && slots.length===8 && shape==='1,3,4,5,6,7') {
+      check(r.take(3).toString('hex')==='800301','promise time');
+      for (let i=0; i<5; ++i) check(value({type:'TextProperty'}) === null,'promise text');
+      return {skipped:kind};
+    }
     if (kind === 'PXDesire' && slots.length === 12 && slots.at(-1).index === 11 &&
         list.length === 1 && list[0].index === 10) {
       const text = value({type:'TextProperty'});

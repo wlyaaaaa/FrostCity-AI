@@ -146,8 +146,14 @@ export function* population(pkg,obj,b,resourceMap) {
     for (let p=6;p+16<=b.length;++p) {
       if (b.readUInt16LE(p-2)!==0x301 || pkg.ref(b.readInt32LE(p+8))?.type!=='PXNeed') continue;
       const map = resourceMap(pkg,b,p,true);
-      if (map && Object.keys(map.values).every((_,i)=>pkg.ref(b.readInt32LE(p+8+i*8)).type==='PXNeed'))
-        yield [p,'community-needs-layout',map.values];
+      if (!map || !Object.keys(map.values).every((_,i)=>pkg.ref(b.readInt32LE(p+8+i*8)).type==='PXNeed')) continue;
+      yield [p,'community-needs-layout',map.values];
+      // The nested economy-size header lists slot 1 (needs) and optionally
+      // slot 3. Cross-check the end against the two following sprite imports.
+      const explicit = b.readUInt16LE(p-4)===0x201, end = map.end+(explicit ? 4 : 0);
+      if (end+8<=b.length && [end,end+4].every(i=>pkg.ref(b.readInt32LE(i))?.type==='PaperSprite'))
+        yield [p-(explicit ? 4 : 2),'community-workforce-layout',
+          {slot:3,explicit,amount:explicit ? b.readInt32LE(map.end) : null}];
     }
     return;
   }

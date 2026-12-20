@@ -1,11 +1,11 @@
 """Start at the main menu with the game already running.
 Omit map_name or ambition to inspect the current menu in stages via opening_next.
 
-opening(communities=["Symbiosis","Solidarity","Change"], map_name=...,
-        ambition=..., start=True, guidance=...) uses exact localized captions.
-Other community button names include Dominion, Competition and Tradition.
-Optional faction={"row":4,"side":"Right","name":...} uses the localized name
-as a required check. Without it, leave the initial faction unforced. The default
+opening uses exact localized captions for map_name, ambition and guidance.
+Pass three distinct available communities from Symbiosis, Dominion,
+Solidarity, Competition, Change and Tradition. Optional faction takes
+row (1–4), side (Left or Right) and the localized name as a required
+check. Without it, leave the initial faction unforced. The default
 stories="all" expects the five 1.7 slots. A list of zero-based slots selects
 a subset. Pass story_names for an independent localized cross-check, especially
 if the introduction is omitted. Difficulty is Easy, Normal, Hard or Extreme. For no ambition, use the
@@ -17,9 +17,9 @@ opening messages. An unspecified guidance choice leaves the question open.
 After any interruption inspect the current UI before acting again. Never play
 the whole opening twice. speed(level) only changes an already running clock.
 
-The live 1.7 Simplified Chinese run selected a map, three communities, a
-specific faction, no ambition, all five stories and both variants before
-loading the city. Subsets of stories and other locales need separate checks.
+The live 1.7 Simplified Chinese check covered faction selection, the
+no-ambition setting, all five stories and both variants. Subsets of
+stories and other locales need separate checks.
 """
 from hashlib import file_digest
 from pathlib import Path

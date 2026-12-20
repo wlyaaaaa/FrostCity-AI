@@ -574,9 +574,9 @@ function search(file,args) {
   const types = group ? group.split(' ') : [];
   if (group) args.shift();
   const terms = args.map(s=>s.toLowerCase()), key = terms.join(' ');
-  const where = [types.length && 'kind IN ('+types.map(()=>'?').join(',')+')',
+  const where = [types.length ? 'kind IN ('+types.map(()=>'?').join(',')+')' : "kind <> 'guide'",
     ...terms.map(t=>types.includes('guide') && /\d\p{Script=Han}/u.test(t) && !t.includes(' ')
-      ? "instr(replace(search,' ',''),?)" : 'instr(search,?)')].filter(Boolean).join(' AND ') || '1';
+      ? "instr(replace(search,' ',''),?)" : 'instr(search,?)')].join(' AND ');
   const rows = db.prepare(`SELECT kind,id,name,brief,${full ? 'detail,' : ''}count(*) over() total FROM cards WHERE ${where}
     ORDER BY CASE WHEN lower(id)=? OR lower(id)='da_'||? THEN 0 WHEN priority=20 THEN 8
     WHEN lower(name)=? OR lower(json_extract(detail,'$.englishName'))=? OR lower(json_extract(detail,'$.value.tag'))=? THEN 1 WHEN priority=0 THEN 2
@@ -600,4 +600,4 @@ else if (file && file !== '--help') {
   }
   search(file,args);
 }
-else console.log('facts.mjs build CATALOG NEW_INDEX [LOCAL_JSON]\nfacts.mjs INDEX [[KIND] TERM ...] [--full] [--limit N] [--offset N] [/ QUERY ...]');
+else console.log('facts.mjs build CATALOG NEW_INDEX [LOCAL_JSON]\nfacts.mjs INDEX [[KIND] TERM ...] [--full] [--limit N] [--offset N] [/ QUERY ...]\nUnscoped searches omit handbook sections. Use KIND guide to search them.');
