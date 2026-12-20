@@ -569,10 +569,16 @@ def council_vote(p, agenda, law=None, hold=False, timeout=12, finish=False):
     u = p.wait(voted, timeout=timeout, interval=.25, label="visible vote results")
     if finish:
         accept = {"name": "AccpetResultsButton", "section": "council"}
-        u = _ready(p, accept, timeout)
-        require(find(u, **results), "Check the current results panel")
-        receipt["continue"] = _activate(p, u, accept)
-        p.wait(lambda: not find(p.ui(), **results), label="vote results closed")
+        try:
+            ready = _ready(p, accept, timeout)
+            require(find(ready, **results), "Check the current results panel")
+            u = ready
+            receipt["continue"] = _activate(p, u, accept)
+            p.wait(lambda: not find(p.ui(), **results), label="vote results closed")
+        except Stop as exc:
+            shown = texts(u, find(u, **results)[0])
+            raise Stop(f"Vote submitted for {agenda}. Results shown: {shown}. "
+                       f"Results panel closure unconfirmed. Do not vote again. {exc}") from exc
     observed = politics(p, laws=True, law=law, ui=False)
     current = _unique(observed.get("laws", []), "law", law)
     return {"receipt": receipt, "result": panel(u), "observed": observed, "texts": texts(u) if finish else [],

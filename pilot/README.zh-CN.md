@@ -9,6 +9,7 @@ Pilot 让本机 AI 读取《冰汽时代 2》的当前画面和城市信息，�
 | 游戏不开，先看能做什么 | `py -3 -B cli.py ops` 列出操作，`py -3 -B cli.py ops research` 按操作或模块名过滤，`py -3 -B cli.py ops read` 列出能读的数据 |
 | 从主菜单开玩 | [连上游戏](#连上游戏)，再选[新建城市](#新建城市)或[载入副本](#载入副本) |
 | 城市已经开着 | [接手已载入的城市](#接手已载入的城市) |
+| 从第 151 周接力到第 201 周 | [分段推进、留档和交接](#第-151-周到第-201-周) |
 | 处理眼前的选择 | [读局面和弹窗](#读局面和弹窗)、[暂停与时间](#暂停与时间)、[常用操作](#常用操作) |
 | 要中断、超时或换 AI | [中断和交接](#中断和交接) |
 
@@ -23,12 +24,18 @@ Pilot 让本机 AI 读取《冰汽时代 2》的当前画面和城市信息，�
 py -3 -B cli.py serve
 ```
 
-3. 在另一个终端检查服务、虚拟鼠标和当前菜单。本地服务可能比游戏先就绪。等画面显示“按任意键继续”或主菜单，再做首次游戏内读取。若 `vmouse` 返回 `Bridge timeout`，先核对任务结果和迟到的回执，别直接重发。
+3. 在另一个终端用同一个运行目录先读画面。本地服务可能比游戏先就绪。首次菜单探测最多等 105 秒。用返回的 `job` 替换下面的 `ID`，`pending:true` 时继续查原任务。
 
 ```powershell
 py -3 -B cli.py status --short
+py -3 -B cli.py run '{"op":"ui","labels":true}' --wait 0
+py -3 -B cli.py result ID
+```
+
+看到“按任意键继续”或主菜单、确认玩家没有操作游戏，再启用虚拟鼠标。若先发了无参数的 `vmouse`，它也会先探测画面。探测达到 8 秒就取消这次激活。若报 `Bridge timeout`，先查[任务结果和迟到回执](#中断和交接)。
+
+```powershell
 py -3 -B cli.py run '{"op":"read","name":"vmouse"}'
-py -3 -B cli.py run '{"op":"ui","labels":true}'
 ```
 
 看 `done[0].result`。虽然沿用 `read` 这个名字，`vmouse` 会启用游戏进程内的虚拟鼠标。核对 `state:"on"`、游戏视口内的像素坐标和 `window`。玩家切到其他应用后，再读一次应见 `background`，游戏在前时是 `foreground`。传 `x,y` 可移动虚拟指针。先确认玩家能自由用鼠标，再继续。窗口最小化、输入没反应或桌面指针受影响时，停单查原因。别切回前台、发送全局按键或改用桌面鼠标补点。避免两边同时操作游戏。
@@ -110,13 +117,28 @@ py -3 -B cli.py run '{"op":"load_copy","path":"<当前按钮路径>","guard":"<�
 
 ## 接手已载入的城市
 
-已装同一套 Pilot、服务还在菜单模式时，等开场文字和淡入淡出结束、周数稳定显示后执行下列命令。
+用 `py -3 -B cli.py status --short` 看 `service.mode`。已是 `city` 就直接读局面。服务仍在 `loading` 或 `menu` 时，等载入任务结束、开场文字和淡入淡出消失、周数稳定显示，再执行一次下列命令。
 
 ```powershell
 py -3 -B cli.py run '{"op":"attach"}'
 ```
 
 如果游戏已装好本次模组、城市已经稳定载入、服务尚未启动，可直接运行 `py -3 -B cli.py serve --city`。没部署过的游戏要先按安装指南关闭并准备。核对城市、周数、人口、任务和时钟，和预期不符就停。交给玩家保存、切换存档或退出前，[趁服务还在运行时释放虚拟鼠标](#玩家手动保存接管或退出)。结局卸载城市时可能出现 `city-detached`，服务回到菜单模式，此前的快照仅供复盘。
+
+## 第 151 周到第 201 周
+
+1. 按[安装指南](SETUP.zh-CN.md)隔离存档，[连上游戏](#连上游戏)并[载入副本](#载入副本)，[进城接管](#接手已载入的城市)。先看[时钟和弹窗](#读局面和弹窗)及[资源](#预算供暖和伤亡)。处理最前面的事件，按城市需要下单，核对结果。
+2. 这次练习按游戏显示的周数计。在第 161、171、181、191 周各[新建存档](#ai-继续后台操作)。进入第 201 周就请求暂停并保存终局。提前下台则记录实际周数、画面给出的原因和最后存档。
+3. `at` 填下一次要停的**绝对周数**，可填小数。`goal` 只算时间预算。若要求从眼下再走满 50 周，给起始 `clock.ticks` 加 84,000，再除以 1,680 得到 `at`。例如从 151.5 周起算，走满 50 周是 201.5 周。
+
+下例适用于**由你操作、只剩 `UserPaused` 且没有停单或遮挡**时。若时钟已在走，删去 `"plan":[{"op":"play"}],`。目标必须在未来。
+
+```powershell
+'{"plan":[{"op":"play"}],"at":161,"seconds":60,"severity":"act","hold":true}' | py -3 -B .\pace.py $env:PILOT_HOME
+```
+
+- 提醒、弹窗或超时都可能提前结束等待。每段都核对[时钟和暂停原因](#暂停与时间)，按当前情况处理。若还没到，仍用原目标。到点后核对实际停下和存档的周数、刻数，晚到照实记。中间档存好后退出菜单，重读时钟再开下一段。
+- 换对话按[交接步骤](REVIEW.zh-CN.md#游戏还开着换一个-ai-对话)保留服务，附上下一目标和已核实的存档。结束本局才[退出游戏](#从后台退出游戏)并[还原](SETUP.zh-CN.md)。
 
 ## 读局面和弹窗
 
@@ -141,17 +163,21 @@ py -3 -B cli.py run '{"op":"alerts"}'
 py -3 -B cli.py run '[{"op":"pause"},{"op":"budget"},{"op":"read","name":"time"}]'
 ```
 
-省略 `play` 这一步就保持暂停。下一组暂停时操作仍要以 `pause` 开头。只有手动暂停、面板都处理完时，才用 `{"op":"play"}` 恢复原速度。它不能清除停单或维修交接。正在走时可用 `speed` 设 `level` 为 1 到 3。核对时钟确实前进。一周 1,680 刻，一天 240 刻。等待和中断都可能让时间继续推进。
+省略 `play` 就保持暂停。手动暂停时，每一组建造、点击或选择都要以 `pause` 开头。只读时钟、画面或弹窗直接读。若有[停单或交接](#中断和交接)，先按记录单独 `resume`，带 `play:false`。只剩手动暂停且面板都已处理时，用 `{"op":"play"}` 恢复原速度。正在走时可用 `speed` 设 `level` 为 1 到 3。核对时钟确实前进。一周 1,680 刻，一天 240 刻。等待和中断都可能让时间继续推进。
 
 ```powershell
 '{"at":120.25,"seconds":55,"severity":"act","hold":true}' | py -3 -B .\pace.py $env:PILOT_HOME
 ```
 
-把 `at` 换成未来周数，保持客户端运行。上例等到目标、出现信号或超时，随后读时钟，若仍在走就尝试单独暂停。最后一次 `watch` 读取超时，客户端会先等服务收回迟到的读取回执，最多等 `timeout` 秒（默认 120 秒）。服务在线时，游戏端也可能几十秒没有回应。这期间游戏仍可能走时，实际暂停会晚于目标周。
+上例从走时中开始。`at` 配 `hold:true` 会在游戏里检查时钟，达到目标、出现指定级别的信号或等满 `seconds` 时，若时间仍在走，就尝试点一次暂停。保持服务和客户端运行。从手动暂停起步时，按[接力示例](#第-151-周到第-201-周)把不带参数的 `{"op":"play"}` 放在 `plan` 最后。它会并入定时暂停，`done` 里这一步显示为 `pause`。
 
-分别核对 `watchPassed`、`reachedNow` 和 `clock.paused`。即使后来暂停成功，失败的等待仍记为失败。先前步骤失败、任务待定或回执缺失可能使暂停无法发出。没有新时钟读数就按暂停未确认处理，先查 `status` 和任务结果再操作。需等条件满足才操作时，在同一组命令中先放 `watch`，指定 `when` 和 `seconds`。仅观察可用 `until`。紧急程度从低到高为 `info`、`act`、`urgent`。
+- `stopReason` 为 `target` 时 `watchPassed:true`。`signal`、`timeout`、`paused` 分别表示出现信号、等候到期、发现时钟已停。即使 `ok:false`，游戏也可能已经暂停或越过目标。没有新时钟先按[中断和交接](#中断和交接)查回执。
+- `heartbeat` 表示游戏读不到有效的服务心跳，定时暂停已中断。若服务仍在线且时钟在走，它会尝试一次普通暂停。即使停住，pace 仍报 `ok:false`。若服务已经退出，游戏可能继续走时。先查实际时钟。
+- 关闭事件可能立即恢复走时。把普通弹窗的单击 `choose` 放在 `plan` 最后，配上 `at` 和 `hold:true`。游戏在点选的同一帧就开始检查停点，回读选项时也能暂停。选择回执里的 `receipt.weekStart` 表示计时已开始。长按、指定后续文字或需要先核对条件时仍分步执行。若见 `checkTimedPause:true`，先查时钟和弹窗，选择和暂停都有可能已经生效，别重发。临近目标周尽早降速，暂停仍可能晚几刻。
+- `reachedNow` 看回读时是否达到目标。`stoppedTicks` 记首次确认暂停的刻数，`inTargetWeek` 只看周数，和 `targetTicks` 比才知道相差几刻。定时暂停成功还需本次发出暂停、到达目标且未越周，最终 `clock.ticks` 与停表刻数相同、`clock.paused` 为真且 `clock.reasons` 含 `UserPaused`。关键工程提前留出开工时间。
+- 不加 `hold` 时 `at` 只追加 `watch`。需等条件满足才操作时，在同一组命令中先放 `watch`，指定 `when` 和 `seconds`。仅观察可用 `until`。紧急程度从低到高为 `info`、`act`、`urgent`，定时暂停默认 `urgent`。
 
-**关键工程要提前设暂停目标，给开工留出余量。** 在 1.7.1（700526）上用 Opus 第 151 周的副本试跑，从第 254,310 刻等到目标 254,730 刻。`watchPassed` 和 `reachedNow` 都为真，暂停后重读 `clock`，`reasons` 含 `UserPaused`，`ticks` 却是 254,870。实际晚了 140 刻，也就是游戏里的 14 小时。这一次的偏差不能当作固定提前量，每次都要重读时钟核实。
+也可直接用 `py -3 -B cli.py run '{"op":"pause","targetTicks":270480,"seconds":60,"severity":"act","play":true}' --wait 0`，再查 `result ID`。这是从手动暂停起步、目标第 161 周的同一操作，必须是计划最后一步。走时中省略 `play`。核对最后一步的 `result.reason` 和 `result.clock`，任务完成也可能是遇到提示或超时。两种入口只发一种。
 
 每步可用 `_if` 和 `_expect` 指定前后条件数组。例子 `{"path":"time.gameTimeTicks","is":"<=","value":1680}` 默认读 `world`，后置条件可指定 `"read":"$result"` 检查本步结果。`_byTicks` 限制最晚输入时刻。后置条件失败时，操作仍可能已经生效。
 
@@ -191,6 +217,8 @@ py -3 -B cli.py run '{"op":"options","kind":"sites","match":{"built":true}}'
 
 ### 预算、供暖和伤亡
 
+简报和交接摘要的 `resources` 也列出 `limits`（库存上限）和 `coverageBasis`（还能撑多久的估算依据）。计算开工日能攒多少，记得扣掉装不下的部分。缺少结算周期、只能按样本估计时，在复盘中说明。
+
 - `budget` 对照选中城市的需求、实际满足量和库存。资源的 `stock`、`change`、`periodDays`、`supply`、`demand`、`stockpileDemand` 口径不同。检查对应需求的 `required`、`fulfilled`、`balance`，库存和变化都为零仍可能短缺。对照 `sampleTicks` 和 `sampleDelta` 看实际变化。
 - `housing.homelessPeople` 按人计，`shelterUnits` 按住房需求单位计。`ifOneStops` 只推演一座大区停止运作的后果，估算依据缺失看 `capacityIssue`。食物里的 `gapWeekRange` 估算何时不够用，`nextBuild` 指最快的在建项目，未必产粮。实际缺口看 `unmetNow`。
 - `{"op":"supply","resource":"Core_FoodResource","job":"<在建项目引用>","margin":240}` 把所选城市的预计补给与首次可能出现的缺口比较，额外预留一天。用 `world.resources[].stock` 里的资源 ID。`job` 与预计到达时刻 `arrive` 二选一，后者按绝对游戏刻数填。其他城市要传组件引用 `city`。同城同资源的新估计会替换旧值，余量为负表示可能赶不上。实际生产或送达后用同一资源和城市加 `clear:true` 清除。此操作只记录估算。
@@ -205,6 +233,12 @@ py -3 -B cli.py run '{"op":"options","kind":"sites","match":{"built":true}}'
 4. `build_status`、施工队列、区域和后续产量分别核对。若目标在边缘，可用 `frame` 给 `cells` 或世界坐标 `points` 调整镜头。即使镜头操作超时，画面也可能已移动，先重读再决定下一步。
 
 **建筑预览为空不代表免费。** `preview:[]` 只说明没抓到鼠标旁的文字。`place_building` 解析不出价格时返回 `observedCost:null` 和 `priceWarning`，`pace.py` 按步骤列在 `priceWarnings`。读到部分费用时也只列出识别到的项目。先看当前建筑卡片或悬停提示，核对预算。`submit:true` 即使没读到价格也可能直接扣费。提交后看 `accountBefore`、`account`、新增施工任务或已建建筑。
+
+### 区域技能有没有生效
+
+先看 `district` 和技能按钮的提示。应急班次会提高产量，也可能降低信任、造成伤亡。用当前区号替换示例里的 11。`{"op":"ability","i":11,"ability":"EmergencyShifts_DistrictAbility"}` 开启应急班次，加 `"active":false` 结束。普通区域技能按钮会完整按下、松开和点击一次，随后核对同区同一技能的 `active`。按钮已勾但技能仍空闲时，别再按，先看 `unresolved.ability`、弹窗和该区实际产出。
+
+保持区域面板打开，读 `{"op":"read","name":"abilities","buttons":true}`，对照按钮勾选 `buttonChecked`、实际开关 `active` 和阶段 `phaseName`。未开启时，`unlockFailures`、`costFailures` 分别列出游戏提示的资格和费用问题。缺字段表示没读到，空列表也不能证明技能已生效。
 
 ### 接线后有没有实际供电
 
@@ -226,6 +260,8 @@ py -3 -B cli.py run '{"op":"power_path","source":9,"target":0}'
 - 确认要花费后，给 `research_start` 传上述三个标识。已在正确项目页就省略 `tabs`，否则给当前界面的页签名称。核对 `selected`、`started` 和完成后的 `researched`，研究空闲也可能是取消。研究完成后还要看议案和强制投票期限。
 - `politics` 查 `council.phaseName`、`agenda`、`forced`、`hasVoted` 和承诺，休会期才看 `minTicksToNextSession`。用 `laws:true` 查看法律的 `options`、`unlocked` 和 `active`。议程空闲时给 `council_card` 传拟议的 `policy` 和界面分类标题 `category`，核对 `proposal` 和 `panel.council.vote`。展开卡片和提出议案分开操作。
 - 用 `political_step` 给可见按钮传 `where` 和页面变化条件，提案时加 `proposing:true`。谈判时核对社群、意愿、双方勾选的条款和新承诺，预测票数和各组席位有重叠。用 `council_vote` 传政策 `agenda` 和所属法律 `law`。默认保留结果页，加 `finish:true` 会继续。核对 `currentPolicy`、`newlyInForce` 和承诺，不能只看结果页关闭。
+- **谁支持，谁反对？** 打开谈判名单时，记下 `panel.council.vote.negotiations` 各组的名称、席位、态度与谈判意愿。另记谈判前后 `for`、`undecided`、`against` 和 `required`。愿意谈判的代表也可能投反对票。要核对各派实投，保留投票前后的存档副本，尽量在代表更替前[比较存档](REVIEW.zh-CN.md)。把换来的承诺和兑现期限一并带给接手者。
+- 如果已经看见投票结果，票就投过了。即使 `hasVoted:false` 或 `finish:true` 在暂停时中断，也别重新投票。先读结果页的票数和通过情况。页面还开着时，只点一次可用的“明白了”，再核对现行政策。
 - `community_action` 可用 `browse:true` 打开相应社群查找具体行动。先看 `possible`、`cooldownEndTicks` 和代价。基石、解锁和结局用当前按钮要求的手势，超时先看是否已进入新阶段。
 
 ### 霜地和运输
@@ -246,6 +282,9 @@ py -3 -B handoff.py $env:PILOT_HOME
 ```
 
 - `stop` 中断命令，游戏可能仍在走。要同时请求手动暂停并停单，用 `{"op":"owner_pause"}`。自动暂停或遮挡可能让暂停请求失败。未完成的长按会尝试释放，效果另查。交给玩家操作时，按下文顺序释放虚拟鼠标。
+- 看 `status --short` 或待定任务的 `result ID`。`service.state` 为 `active` 表示近 8 秒有报到，`delayed` 表示报到延迟但仍占用服务锁，`stopped` 表示锁已释放，`unknown` 表示无法判断。没有 `service` 就先核对目录和服务进程。服务有报到也可能还在等游戏。
+- `inflight.status` 为 `awaiting-receipt` 时继续等回执。`not-dispatched` 表示确认未发出，`dispatched` 表示收到了成功回执，`check` 表示仍需核实。迟到回执见 `result ID` 的 `lateReceipt`。这只说明单次请求的状态，原任务仍停在出错处，先核对画面和实际效果。
+- `pace.py` 没给出新时钟时，先用上面的本地命令查结果。待服务在线、`current` 和 `inflight` 为空且未决操作已核实，再用 `py -3 -B cli.py run '[{"op":"read","name":"time"},{"op":"alerts"}]'` 读现场。若时间还在走、仍要停且没有停单或遮挡，单发 `{"op":"pause"}` 并重读时钟。
 - `--wait 0` 立即返回任务号。等待客户端超时后，服务仍可能继续执行。查 `result ID`，待定时看 `pending:true`。命令数组若 `preflight:true`，整组都没执行。其他错误看 `done`、`step`、`unresolved` 和 `pending` 数组，第一项可能已经生效。服务重启后 `state:"unstarted"` 表示未启动，`"interrupted"` 表示途中中断，需查记录和现状。
 - `pace.py` 的 `jobs` 可能包含选择前查询、真正下单、暂停和事后观察。检查 `pendingJob`、`planOK`、`done`、`stoppedOp`、`unattempted` 和 `issue`。`show` 查不到字段也可能使最后的 `ok` 为假。先查城市、弹窗、资源、施工和对应任务回执，结果不明的动作不重发。
 - 影响施工、供电、研究等操作的读数会在结束时更新。看 `refresh.observed` 里各部分的最近采样时间和 `refresh.errors`。即使指令已提交，后续施工、产出和法律生效仍需另查。
@@ -266,7 +305,24 @@ Get-Content -LiteralPath (Join-Path $env:PILOT_HOME 'bridge.log') -Tail 10
 
 ## 保存与恢复
 
+复盘时按游玩顺序把两份副本交给 [checkpoint.py](REVIEW.zh-CN.md#离线对比两份存档)。`changes.deathEventLog` 中的 `byWeek` 逐周列出新增死亡记录条数 `entries` 和人数 `count`，有记录时外层 `sumCounts` 是本段所记人数之和。没有记录不能证明零死亡。
+
 ### AI 继续后台操作
+
+**优先尝试新建槽位并导出副本。** 保持服务处于 `city`、虚拟鼠标开启。先回到城市主画面，处理挡路的弹窗，结束预览，关掉菜单。时钟要只剩 `UserPaused`。若仍在走，单发 `{"op":"pause"}` 并核对时钟。确保上一单已结束。普通 `manual` 暂停可以直接保存，有停单或 `initial`、`owner`、`repair` 记录则先按[交接说明](#中断和交接)核实并用 `play:false` 交回控制权。
+
+把 `$saveCopy` 设为**已有外部文件夹下尚不存在的 `.sav` 文件路径**，每次换新文件名。避开游戏、存档、仓库、运行和保管目录。沿用 `$env:PILOT_HOME`，或加 `--home` 指向本局运行目录。
+
+```powershell
+py -3 -B .\save.py "$saveCopy"
+```
+
+工具用游戏内的 Esc 绑定打开菜单，尝试新建存档，沿用输入框原值。只有未展开的待办图标时也可以尝试，能否保存看游戏菜单里的按钮。若弹窗挡住城市，先处理弹窗。工具只识别简体中文或英文的“新存档”确认框。它会复制新增文件并读回，无需再复制。
+
+- `verified:true` 表示副本与新槽文件一致，手动档类型、周数、刻数、城市类型和人口通过核对。看 `copy`、`saved` 和 `saved.issues`。`ok:true` 还表示已回到相同刻数的手动暂停城市。中间档可继续操作，结束时[另行退出游戏](#从后台退出游戏)。
+- 若 `ok:false`，先看 `stage`、`error`、`newFiles` 和 `copy`。有 `job` 就查 `py -3 -B cli.py result ID`。即使核对失败也可能已保存或复制，先查画面和文件，别再按保存。只需处理未完成的步骤。
+
+### 逐步保存或核对进度
 
 AI 仍在后台操作时，**保持虚拟鼠标开启**。别假定游戏已自动保存。先确认城市界面没有遮挡，查 `{"op":"bindings","action":"IA_PausePanel"}` 和时钟。菜单已打开就直接读页面。若绑定可用，下例先请求手动暂停，再通过游戏当前绑定打开菜单。
 
@@ -275,15 +331,17 @@ py -3 -B cli.py run '[{"op":"pause"},{"op":"navigate","action":"IA_PausePanel","
 py -3 -B cli.py run '{"op":"ui","labels":true}'
 ```
 
-按实际绑定填键名。即使超时或未确认按键已释放，也先看菜单和时钟，不重按。`WBP_PauseMenuPanel_C` 和 `UserPaused` 可以同时存在。仍有 `UserPaused` 时，每组操作都以 `pause` 开头。仅有菜单自动暂停时省略这一步。不向桌面发送按键。
+按实际绑定填键名。即使超时或未确认按键已释放，也先看菜单和时钟，不重按。`WBP_PauseMenuPanel_C` 和 `UserPaused` 可以同时存在。仍有 `UserPaused` 时，每组点击或选择都以 `pause` 开头。仅有菜单自动暂停时省略这一步。不向桌面发送按键。
+
+选新槽位前，先记下 `$env:PILOT_HOME\deployment.json` 里 `saves` 目录下已有的 `*.sav`，便于分辨这次新增的文件。
 
 核对可用的 `SaveGameButton`，用当前路径和校验值执行一次 `click`。若之前没有 `NewSaveButton`，可用 `{"name":"NewSaveButton"}` 作 `expect`。重读页面，选核对过的新存档按钮。用 `alerts` 读确认框再决定是否 `choose`，避免覆盖已有存档。菜单也可能有继续游戏 `ResumeButton`、返回主菜单 `MainMenuButton` 和退出游戏 `ExitGameButton`，先核对标签和警告。Pilot 没有快速保存或输入存档名命令。
 
 点击 `NewSaveButton` 时用 `"expect":{"class":"WBP_KBM_SaveGameInputModal_C"}`。按钮仍可能在底层显示。看清“新存档”标题、显示的存档名和“保存游戏”“取消”选项再决定。
 
-**实测范围**　首次接手旧城时，在独立后台桌面按 Esc 打开菜单，再用 Pilot 新建存档。第二次新开的地平线城市有 8,000 人。Pilot 用 `IA_PausePanel` 在后台直接打开菜单，无须切窗。新建时留空名称并确认，读回的 1.7.1 手动档中有一座在建居住区，已扣除 40 暖券和 200 个预制件。
+**逐步操作实测**　首次接手旧城时，在独立后台桌面按 Esc 打开菜单，再用 Pilot 新建存档。第二次新开的地平线城市有 8,000 人。Pilot 用 `IA_PausePanel` 在后台直接打开菜单，无须切窗。新建时留空名称并确认，读回的 1.7.1 手动档中有一座在建居住区，已扣除 40 暖券和 200 个预制件。这两次没有使用 `save.py`。
 
-只测试过新建槽位，不要选择已有存档。空名新档在列表里可显示为 `NONE`，单看名称无法认定是本次保存。核对 `$env:PILOT_HOME\deployment.json` 中 `saves` 所指目录保存前后的 `*.sav`。等写入完成，把新增文件复制到游戏和运行目录之外，再用 `py -3 -B checkpoint.py "$saveCopy"` 核对城市和周次。返回时用当前 `guard` 区分同名的 `BackButton`。缺可用按钮或必须输入文字时，交给玩家操作。若只有自动存档，按实际保存到的时刻汇报，单列后面的进度差。关掉面板、服务断开都不能证明存好或游戏已退出。
+只测试过新建槽位，不要选择已有存档。空名新档在列表里可显示为 `NONE`。等写入完成，把新增文件复制到游戏和运行目录之外，再用 `py -3 -B checkpoint.py "$saveCopy"` 核对城市、存档类型、周次和刻数。返回时用当前 `guard` 区分同名的 `BackButton`。缺可用按钮或必须输入文字时，交给玩家操作。若只有自动存档，按实际保存到的时刻汇报，单列后面的进度差。关掉面板、服务断开都不能证明存好或游戏已退出。
 
 ### 从后台退出游戏
 
@@ -296,7 +354,7 @@ py -3 -B cli.py run '[{"op":"pause"},{"op":"click","where":{"path":"<退出按�
 py -3 -B cli.py run '{"op":"alerts"}'
 ```
 
-核对最上层提示确实是“确定要退出游戏吗”，再用 `choose` 和当前事件、确认选项的 ID 同意退出。仍有 `UserPaused` 时，该计划也以 `pause` 开头。游戏可能先于回执结束，**不要重发**。等游戏进程结束后再关闭服务，按[安装指南](SETUP.zh-CN.md)还原。
+核对最上层提示确实是“确定要退出游戏吗”，再用 `choose` 和当前事件、确认选项的 ID 同意退出。仍有 `UserPaused` 时，该计划也以 `pause` 开头。游戏可能先于回执结束，**不要重发**。用 `Get-Process -Name 'Frostpunk2*' -ErrorAction SilentlyContinue` 确认游戏进程结束，再回到仓库根目录按[安装指南](SETUP.zh-CN.md)关闭服务、还原。
 
 ### 玩家手动保存、接管或退出
 

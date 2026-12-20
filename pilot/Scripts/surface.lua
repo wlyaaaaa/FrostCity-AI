@@ -358,14 +358,14 @@ local function retainPrompts(out,detail)
 end
 
 local lastRoutes
-local function snapshot(action,prompts,restarted)
-    local resume=E.resume("uiResult")
+local function snapshot(action,prompts,restarted,instant)
+    local resume=not instant and E.resume("uiResult")
     if resume then return resume(action,prompts) end
     local started=os.clock()
     local guide=E.writing and lastRoutes and lastRoutes(action)
     lastRoutes=nil
     local stack,open,watch,changed={},{},{},{}
-    local sliced,split=E.cityMode and not guide,restarted
+    local sliced,split=E.cityMode and not guide and not instant,restarted
     local out={roots=array(),nodes=array(),failures=array(),pruned=0,
         requiresHold="unknown",unobstructed="unknown",blockers=array()}
     local nodes=out.nodes
@@ -833,7 +833,8 @@ local function snapshot(action,prompts,restarted)
                         end
                     end
                 end
-                if action and action.path==r.path then
+                if action and ((action.path and action.path==r.path)
+                    or (instant and not action.path and r.name=="PauseButton" and r.px)) then
                     r.guard=stamp(nodes,r,finish)
                     assert(not target,"ambiguous control path")
                     target=r
@@ -991,11 +992,19 @@ E.read("gesture",function(a)
     for k,v in pairs(last) do result[k]=v end
     return result
 end)
-local function dispatch(a,mode)
+local function dispatch(a,mode,beforePause)
     assert(not last or not last.pending,"previous gesture still active")
-    local u,r,objects,finish=snapshot(a)
+    local u,r,objects,finish=snapshot(a,nil,nil,beforePause)
+    assert(not E.stopped(),"operator stop")
     assert(not u.partialTree,"incomplete UI traversal")
-    assert(r and r.path and r.guard and r.guard==a.guard,"control changed or missing")
+    if beforePause then
+        -- A modal can hide the HUD before its choice. Match the single live
+        -- pause button in this frame without consuming a pending UI read.
+        assert(r and r.name=="PauseButton" and r.px and r.checkedPX==false
+            and not r.coveredPage and #u.blockers==0,"pause control changed or covered")
+    else
+        assert(r and r.path and r.guard and r.guard==a.guard,"control changed or missing")
+    end
     -- The 1.7 main menu has a gameplay clock. Use the same live tree as the press.
     if mode=="menu" and not a.continueLoad then
         local menu=false
@@ -1058,6 +1067,21 @@ local function dispatch(a,mode)
     assert(button and button.enabled and button.visibilityAllowsHit and button.owner==owner.id,"no unambiguous live inner button")
     local inner=objects[button.id]
     assert(valid(inner) and inner:GetIsEnabled() and inner:GetVisibility()==0,"inner control unavailable")
+    if a.abilityRef then
+        -- Validate the live ability before using the standard full gesture below.
+        -- Calling BP_OnClicked alone leaves emergency shifts idle.
+        assert(r.class=="WBP_AbilityButton_C" and r.abilityWidget and r.px and modes==0
+            and not a.event and not r.coveredPage and a.district and r.district==a.district
+            and nodes[r.window].class==districtPanel,"expected selected district ability button")
+        local c=w.currentAbilityComponent
+        assert(valid(c) and path(c)==a.abilityRef and w:ShouldButtonBeActive(),"ability changed or unavailable")
+        local actor=c:GetAbilityHolderOwner()
+        assert(valid(actor) and path(actor)==a.abilityOwner and a.abilityOwner==r.abilityOwner,
+            "ability owner changed")
+        local active=E.cdo("PXAbilityUtils"):IsActorAbilityActive(E.pc(),actor,c:GetAbilityType())
+        assert(active==a.wasActive and (not r.checkable or r.checkedPX==active),
+            "ability state changed or out of sync. Inspect before further input")
+    end
     local trailPanel=r.trailPreview
     if trailPanel or a.trail then
         assert(trailPanel and r.name=="Icon_Button" and a.trail,"trail preview required")
@@ -1106,15 +1130,20 @@ local function dispatch(a,mode)
         w:OnButtonPressed()
         return {event="OnButtonPressed",gesture=id,delayMs=ms,path=r.path}
     end
-    if a.full then
+    if a.full or a.abilityRef then
         w:OnButtonPressed()
         assert(valid(w),"control retired on press")
         w:OnButtonReleased()
         assert(valid(w) and valid(inner) and w:IsVisible() and w:GetIsEnabled() and w:IsActive()
             and inner:IsVisible() and inner:GetIsEnabled(),"control changed on release")
     end
+    if beforePause then beforePause() end
     w:OnButtonClicked()
     return {event="OnButtonClicked",path=r.path}
+end
+
+function E.pauseAt(path,check)
+    return dispatch({path=path},"city",check)
 end
 
 function E.checkUI(w)

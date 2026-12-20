@@ -15,6 +15,10 @@ local function file(name)
     return s
 end
 
+function E.stopped()
+    return file("stop")~=nil or file("close")~=nil
+end
+
 function E.log(s) messages[#messages+1]=tostring(s) end
 local function flush()
     if #messages==0 then return end
@@ -102,6 +106,97 @@ function E.get(k,a) return assert(readers[k],"unknown read: "..k)(a or {}) end
 
 for _,name in ipairs(config.modules) do require(name)(E) end
 
+-- One bounded order, owned by the current service step. Check the clock
+-- even while an unrelated sample is suspended or its reply is being encoded.
+local hold
+local function live(h,polling)
+    assert(not E.stopped(),"operator stop")
+    assert(file("current.json")==h.marker,"week order ended")
+    -- A Windows replace can briefly prevent opening the heartbeat. Skip a
+    -- frame, never the heartbeat check at dispatch or its five-second limit.
+    local service=file("service.json") or file("service.json")
+    local stamp=service and tonumber(service:match('"ts":([%d%.]+)') or "")
+    if polling and not stamp and os.time()-h.beat<5 then return false end
+    if not stamp or os.time()-stamp>=5 then
+        h.heartbeatLost=true
+        error("service heartbeat "..(stamp and "expired" or "unreadable"))
+    end
+    h.beat=stamp
+    return true
+end
+local function advance(h,signal)
+    if not live(h,not signal) then return end
+    assert(E.path(E.playerNation())==h.nation,"city changed")
+    local t=E.get("time")
+    assert(t.gameTimeTicks>=h.last,"clock moved backwards")
+    h.last=t.gameTimeTicks
+    if t.paused then
+        if not signal and h.starting and os.clock()<h.starting and t.gameTimeTicks==h.base
+            and table.concat(t.pauseReasons,"|")==h.reasons then return end
+        h.result={reason="paused",clock=t}
+        return
+    end
+    h.starting=nil
+    local reason=signal or (os.clock()>=h.due and "timeout")
+        or (h.last>=h.target and "target")
+    if not reason then return end
+    -- Consume the order before the only possible click, including on error.
+    h.result={reason=reason,clock=t}
+    E.virtualPointer()
+    h.result.press=E.pauseAt(h.path,function()
+        live(h)
+        assert(os.clock()<h.due+2,"week order expired")
+        E.frameClock=nil
+        assert(not E.get("time").paused,"already paused")
+    end)
+end
+local function pollHold(signal)
+    if hold and not hold.result then
+        local ok,err=pcall(advance,hold,signal)
+        if not ok then
+            hold.result={reason=hold.heartbeatLost and "heartbeat" or "interrupted",error=tostring(err)}
+            E.log("week hold "..tostring(err))
+        end
+    end
+end
+local function weekOrder(a,t)
+    local h={marker=a.marker,path=a.pausePath,target=a.targetTicks,nation=E.path(E.playerNation()),
+        base=t.gameTimeTicks,last=t.gameTimeTicks}
+    live(h)
+    return h
+end
+local function arm(h,t,seconds)
+    h.due=os.clock()+seconds
+    if t.paused then
+        h.reasons=table.concat(t.pauseReasons,"|")
+        h.starting=math.min(h.due,os.clock()+2)
+    end
+    hold=h
+end
+E.write("week_start",function(a,mode)
+    assert(mode=="city","expected city")
+    local t=E.get("time")
+    local h=weekOrder(a,t)
+    local result={clock=t}
+    if a.playPath then
+        assert(t.paused and #t.pauseReasons==1 and t.pauseReasons[1]=="UserPaused"
+            and h.base<h.target,"expected manual pause before target")
+        result.play=writers.probe_press({path=a.playPath,guard=a.playGuard},mode)
+    else assert(not t.paused,"expected running clock") end
+    arm(h,t,a.seconds)
+    return result
+end)
+local function status(a)
+    assert(hold and hold.marker==a.marker,"week order missing")
+    return hold.result or {reason="waiting"}
+end
+E.read("week_status",status)
+E.write("week_end",function(a)
+    status(a)
+    pollHold("signal")
+    return status(a)
+end)
+
 -- Keep non-UI sections together on clock movement. A pending UI walk can
 -- continue across ticks, but a city or pause transition invalidates the walk.
 local function sample(q,clock)
@@ -164,10 +259,15 @@ end
 
 local function execute(q)
     assert(q.session == config.session, "wrong run")
+    -- The frame poll can win the race with a signal. A completed order
+    -- needs only its matching receipt, never a running clock or another click.
+    if q.write and q.name=="week_end" and hold and hold.result then
+        return {id=q.id,ok=true,result=status(q.args)}
+    end
     local release = q.name=="player_key" and q.args.release==true
     assert(release or os.time() <= q.expiry, "expired, request not dispatched")
-    if ((q.name=="vmouse" and q.args.x) or q.name=="shake") and not q.args.off then
-        assert(not file("stop"),"operator stop")
+    if (q.name=="vmouse" or q.name=="shake") and not q.args.off then
+        assert(not E.stopped(),"operator stop")
     end
     local r = {id=q.id}
     if q.mode=="city" then
@@ -188,7 +288,7 @@ local function execute(q)
         -- Resume discovery before repeating any expensive section or input
         -- checks. The final dispatch must still pass all guards below.
         if q.uiScan then
-            if q.write then assert(not file("stop"),"operator stop") end
+            if q.write then assert(not E.stopped(),"operator stop") end
             local ui,why=E.try(E.resume("uiScan"))
             q.uiResult=function() return assert(ui,why) end
         end
@@ -196,7 +296,7 @@ local function execute(q)
     if q.write then
         local fn = assert(writers[q.name], "unknown action")
         if not release then
-            assert(not file("stop"),"operator stop")
+            assert(not E.stopped(),"operator stop")
             E.virtualPointer()
             if q.mode == "menu" or q.mode == "loading" then
                 assert(q.name=="probe_press","expected a UI control")
@@ -229,7 +329,15 @@ local function execute(q)
                 if q.untilTicks then assert(t.gameTimeTicks<=q.untilTicks,"order expired") end
             end
         end
+        local week=q.mode=="city" and q.name=="probe_press" and q.args.choiceWeek
+        local h=week and weekOrder(week,r.clock)
         r.result = fn(q.args,q.mode)
+        -- Arm only after a successful click. The modal may still be closing,
+        -- and the pause button may only become visible once play resumes.
+        if h then
+            arm(h,r.clock,week.seconds)
+            r.result.weekStart={clock=r.clock}
+        end
     elseif q.name=="sample" then
         r.result=sample(q,r.clock)
         if not r.result then return end
@@ -289,7 +397,11 @@ end
 local function step(q)
     started=os.clock()
     E.parts={}
-    local stop=#pending>0 and file("stop")~=nil
+    if hold and not hold.result then
+        pollHold()
+        E.controller,E.frameClock=nil,nil
+    end
+    local stop=#pending>0 and E.stopped()
     for i=#pending,1,-1 do
         local item=pending[i]
         if stop or item.interrupted or item.due<=started then
@@ -303,7 +415,7 @@ end
 local function tick()
     local q=active
     if q and q.reply then q=nil end
-    if not q and #pending==0 then return end
+    if not q and #pending==0 and (not hold or hold.result) then return end
     local ok,result=pcall(step,q)
     E.controller,E.frameClock,E.cityMode,E.nation,E.writing=nil,nil,nil,nil,nil
     if not ok then

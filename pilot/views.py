@@ -61,8 +61,8 @@ def compact(report, sections=(), limit=8):
         short["sickness"] = _map(c.get("risk")).get("Sickliness")
         short["needs"] = {k:_pick(n,"required fulfilled balance coveragePct") for k,n in c.get("needs",{}).items()
                           if k in ("Nourishment","Shelter","Heating") or (n.get("balance") or 0)<0}
-        short["resources"] = {k:_pick(row,"stock change periodDays supply demand targetBalance reserveDaysAtLastChange "
-                                          "gapWeekRange nextBuild unmetNow")
+        short["resources"] = {k:_pick(row,"stock limits change periodDays supply demand targetBalance "
+                                          "reserveDaysAtLastChange coverageBasis gapWeekRange nextBuild unmetNow")
             for k,row in c.get("resources",{}).items()
             if "stock" in row or "targetBalance" in row or any(row.get(key) for key in ("change", "supply", "demand"))}
         cities.append(short)

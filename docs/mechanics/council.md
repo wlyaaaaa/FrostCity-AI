@@ -42,6 +42,33 @@
 
 普通法案在 100 席时通常需 51 票，统治法和和平协议通常要 67 票。特殊案看当前门槛。以支持票和可谈的摇摆席位估能否过线。谈判后检查本案支持或反对的方向、勾选的条件和新的分布，再看履约目标究竟是开工、完成、立法还是持续维持。
 
+## 为什么新法案一样，各派却会投出不同的票
+
+先看**要废掉哪一条**。把现行政策和拟议政策分别放到这个群体的立场上，再查看是否答应了支持或反对。光知道它喜欢哪种新政策，会漏掉它想保住旧政策的情况。
+
+**1.7.1 包内可查。** 三份议会配置各有 32 项，包括 31 个具名情形和一项 `NONE`。以 `DA_ParliamentConfig` 为例，态度表把 `Core`、`Neutral`、`Opposite` 对应到支持、犹豫不决、反对。另一张表用数字记录现行政策和提案的组合。下面三行把拟议政策都固定为中立，只换掉现行政策。
+
+|这个群体眼中的现行政策|提案|配置项|存储代码|按代码推断的方向|
+|---|---|---|---:|---|
+|支持|中立|`ProposedNeutralOverCore`|2|反对，原来支持的政策会被替换|
+|中立|中立|`ProposedNeutralOverNeutral`|0|犹豫|
+|反对|中立|`ProposedNeutralOverOpposite`|1|支持，可以撤掉反对的政策|
+
+**推断的根据。** 表中承诺赞成的 `PromisedAye` 取 1，承诺反对的 `PromisedNay` 取 2。上表据此解释代码。这三行的 `flag` 依次为 0、1、1，作用还不清楚。游戏另存投票档位和修正项。不能把一个代码直接乘上全派人数，更不能把“多数犹豫”读成“每个代表都抛一次硬币”。
+
+**这一局谁投了什么。** 谈判前后各看一次议会面板，记清提案、当时三类票数、每派席位、倾向和是否愿意谈。看到结果后尽快另存。用[两档对比](../../pilot/REVIEW.zh-CN.md#离线对比两份存档)核实最后一案的实投。代表已更替、档中不能确定票向的席位单列，不按总数反推给各派。可以对照[接力局的三场表决](../../lab/relay-review.md)。
+
+按 [Catalog 指南](../../catalog/README.zh-CN.md) 生成主库，在 `catalog` 目录查全部组合与其他投票规则。
+
+~~~powershell
+node mechanics.mjs $db list --kind vote-matrix
+node mechanics.mjs $db trace DA_ParliamentConfig --kind vote-matrix --limit 40
+node mechanics.mjs $db trace DA_ParliamentConfig --kind vote-attitude
+node mechanics.mjs $db list --kind vote-modifier
+~~~
+
+[社区议会攻略](https://frostpunk-2.game-vault.net/wiki/Council)也列出了普通法和统治法的常见门槛。攻略把犹豫票概括为两边机会相等。这组配置没有证明每位代表在所有局面下都独立按一半概率表决，预测时请把这种算法标为假定。
+
 ## 承诺到期与换法的区别
 
 |情形|常见时间和影响|

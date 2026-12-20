@@ -1,6 +1,7 @@
 """Plans are JSON steps. Stop at the first changed precondition or unproven effect."""
 import importlib
 import inspect
+import math
 import operator
 import time
 from pathlib import Path
@@ -212,10 +213,115 @@ def pause(p, kind, reason, impact):
     return clock if kind == 'manual' else data
 
 
-def pause_orders(p):
-    """Pause if necessary and permit orders at this tick for this plan only."""
+def pause_orders(p, targetTicks=None, seconds=60, severity='urgent', play=False):
+    """Pause for orders, or end the plan with a bounded pause at targetTicks."""
     require((p.monitor.manual or {}).get('kind') not in ('owner', 'repair'), 'Use the matching handoff')
+    if targetTicks is not None:
+        return hold_week(p, targetTicks, seconds, severity, play)
     return pause(p, 'manual', 'Planned orders', 'Game clock stopped')
+
+
+def _validate_week(p, targetTicks, seconds=60, severity='urgent', play=False):
+    from monitor import LEVEL
+    require(p.mode == 'city' and type(targetTicks) is int and targetTicks >= 0 and type(play) is bool
+            and math.isfinite(seconds) and seconds > 0 and severity in LEVEL, 'Invalid week order')
+
+
+def _week_buttons(p, target, play):
+    from surface import enabled, find, one
+    # Reuse only the immediately preceding, unobstructed running HUD.
+    # The game rechecks the clock and button before the actual click.
+    panel, p.choice_panel = p.choice_panel, None
+    if (panel and not play and p.batch_tick is None and p.read_clock is p.ui_clock
+            and p.ui_clock and not p.ui_clock['paused'] and not panel.get('partialTree')
+            and not panel.get('failures') and not panel.get('blockers')):
+        buttons = find(panel, name='PauseButton', px=True)
+        if not (len(buttons) == 1 and buttons[0].get('checkedPX') is False
+                and buttons[0].get('path') and not buttons[0].get('coveredPage')
+                and enabled(panel, buttons[0])):
+            panel = None
+    else:
+        panel = None
+    panel = panel or p.ui()
+    t = p.ui_clock or p.read('time')
+    if t['paused'] and not play:
+        return t, None
+    if play:
+        require(target > t['gameTimeTicks'], 'Target already reached. Clock left paused.')
+        t, button = clock_button(p, 'play', panel=panel)
+        require(p.batch_tick in (None, t['gameTimeTicks']), 'Manual pause changed')
+        p.batch_tick = t['gameTimeTicks']
+    else:
+        require(not t['paused'] and p.batch_tick is None, clock_state(t))
+    pause_path = one(panel, name='PauseButton', px=True, checkedPX=play)['path']
+    return t, dict(pausePath=pause_path, playPath=button['path'] if play else None,
+                   playGuard=button['guard'] if play else None)
+
+
+def hold_week(p, target, seconds, severity, play):
+    """Arm one HUD pause, or collect the one already armed by a modal choice."""
+    from monitor import LEVEL
+    _validate_week(p, target, seconds, severity, play)
+    m = p.monitor
+    marker = p.home / 'current.json'
+    token = marker.read_text(encoding='utf8')
+    try:
+        receipt = p.choice_week
+        if receipt is None:
+            clock, buttons = _week_buttons(p, target, play)
+            if buttons is None:
+                return dict(reason='paused', clock=clock)
+            p.pausing = 'resume' if play else 'pause'
+            receipt = p.write('week_start', marker=token, targetTicks=target, seconds=seconds, **buttons)
+            p.pausing = p.batch_tick = None
+        start = time.monotonic()
+        while True:
+            p.check()
+            result = p.read('week_status', marker=token)
+            if result['reason'] != 'waiting':
+                break
+            require(time.monotonic() - start < seconds + 3, 'No timed pause receipt')
+            m.sample()
+            require(not m.errors.get('world') and not m.errors.get('alerts'), 'Cannot verify city or alerts')
+            if any(e['seq'] > m.cut and e['id'] != 'manual' and LEVEL[e['severity']] >= LEVEL[severity]
+                   for e in m.changes):
+                # An event sample can finish after the game already stopped.
+                result = p.read('week_status', marker=token)
+                if result['reason'] == 'waiting':
+                    p.pausing = 'pause'
+                    result = p.write('week_end', marker=token)
+                break
+            p.sleep(.15)
+    finally:
+        p.pausing = None
+        # Revoke the in-game order even on a lost receipt or service exception.
+        save(marker, dict(load(marker), ended=True))
+        p.choice_week = None
+    p.note('week-hold', targetTicks=target, result=result)
+    if result['reason'] == 'heartbeat':
+        # Lua lost the heartbeat before dispatch and revoked its order. Only
+        # the live service can request a fresh, ordinary HUD pause now.
+        p.check()
+        p.last_action = None
+        try:
+            clock = p.read('time')
+            if not clock['paused']:
+                clock = pause(p, 'manual', 'Timed pause interrupted', 'Game clock stopped')
+        except Stop as exc:
+            raise Stop(f"{result['error']}. Ordinary pause unconfirmed: {exc}") from exc
+        return dict(reason='heartbeat', start=receipt, clock=clock, press=p.last_action,
+                    interruption=result['error'])
+    require(not result.get('error'), result.get('error'))
+    clock = p.read('time')
+    if result.get('press') and not clock['paused']:
+        clock = p.wait(lambda: (t if (t := p.read('time'))['paused'] else None), label='paused clock')
+    if result.get('press'):
+        require('UserPaused' in clock['pauseReasons'], clock_state(clock))
+        m.manual = dict(kind='manual', reason='Week order', impact='Game clock stopped',
+                        clock=clock, plannedTick=clock['gameTimeTicks'])
+        save(p.home / 'break.json', m.manual)
+        p.note('pause', **m.manual)
+    return dict(result, start=receipt, triggerClock=result.get('clock'), clock=clock)
 
 
 def play(p):
@@ -254,18 +360,37 @@ def leave_panel(p, path):
 
 def resume(p, resolution, kind='owner', play=True):
     """Return control. Use play=False to clear a stop without sending input or advancing a paused clock."""
-    from surface import find
     require(resolution and kind in ('owner', 'repair', 'initial'), 'Supply kind and resolution')
+    require(type(play) is bool, 'play must be a boolean')
+    # Consume only the stop present on entry. A stop during the UI read
+    # belongs to the next handoff, even when the player asked to stay paused.
+    try:
+        p.interrupt.unlink()
+        stopped = True
+    except FileNotFoundError:
+        stopped = False
+    try:
+        p.check()
+        result = _handoff(p, resolution, kind, play, stopped)
+        p.check()
+        return result
+    except Exception:
+        if stopped and not p.interrupt.exists():
+            p.interrupt.touch()
+        raise
+
+
+def _handoff(p, resolution, kind, play, stopped):
+    from surface import find
     pause_file = p.home / 'break.json'
     previous = load(pause_file, {})
     require(not previous or previous['kind']==kind or (previous['kind']=='manual' and kind=='owner'),
             'Resume kind differs from recorded pause')
-    require(type(play) is bool, 'play must be a boolean')
-    stopped = p.interrupt.exists()
     if not play:
         require(stopped or previous, 'No stop or handoff to clear')
         panel = p.ui()
         clock = (p.ui_clock or p.read('time')) if p.mode == 'city' else None
+        p.check()
         require(panel.get('roots'), 'Wait for a visible screen')
         if clock and 'UserPaused' in clock.get('pauseReasons', []):
             p.monitor.manual = dict(kind='manual', clock=clock, reason=resolution, impact='Clock left paused')
@@ -274,40 +399,36 @@ def resume(p, resolution, kind='owner', play=True):
             p.monitor.manual = None
             pause_file.unlink(missing_ok=True)
         p.handoff_ticks = None
-        p.interrupt.unlink(missing_ok=True)
         p.note('handoff', kind=kind, resolution=resolution, mode=p.mode, clock=clock, play=False)
         return dict(mode=p.mode, clock=clock, replayed=False, inputSent=False, blockers=panel.get('blockers'))
     if p.mode in ('menu','loading'):
-        require(kind=='owner' and not previous and (p.interrupt.exists() or p.mode=='menu'),
+        require(kind=='owner' and not previous and (stopped or p.mode=='menu'),
                 'Expected owner handoff in a menu or loading screen')
         ui = p.ui()
+        p.check()
         loading = any(find(ui, **{'class':cls}) for cls in (
             'WBP_GameplayLoadingScreen_C','WBP_InitializationLoadingScreen_C'))
         intro = bool(find(ui,name='ChoristerMessageContentText'))
         if loading or intro or find(ui,name='WeekNumberText'):
             p.mode = 'loading'
             next_step = 'continue_load' if loading else 'inspect introduction' if intro else 'attach'
-            if stopped:
-                p.interrupt.unlink(missing_ok=True)
             p.note('handoff', kind=kind, resolution=resolution, mode=p.mode, next=next_step)
             return dict(mode=p.mode, resumed=False, replayed=False, next=next_step)
         require(stopped, 'No stopped menu to resume')
         require(find(ui, **{'class':'WBP_KBM_MainMenuScreen_C'}) and not find(ui,name='WeekNumberText'),
                 'Main menu not observed. Reconnect at the current scene.')
         p.mode = 'menu'
-        p.interrupt.unlink()
         p.note('resume', kind=kind, resolution=resolution, mode='menu')
         return dict(mode='menu', resumed=True, replayed=False,
                     canStart=bool(find(ui, name='UtopiaBuilderButton')))
     panel = p.ui()
     clock = p.ui_clock or p.read('time')
+    p.check()
     others = set(clock['pauseReasons']) - {'UserPaused'}
     if others or (panel and 'UserPaused' in clock['pauseReasons'] and not find(panel, name='PauseButton')):
         # The game owns the modal pause. The explicit handoff permits its choices only.
-        require(p.interrupt.exists() or previous or 'UserPaused' in clock['pauseReasons'],
+        require(stopped or previous or 'UserPaused' in clock['pauseReasons'],
                 'Automatic pause; answer the current prompt')
-        if stopped:
-            p.interrupt.unlink(missing_ok=True)
         if 'UserPaused' in clock['pauseReasons']:
             p.handoff_ticks = clock['gameTimeTicks']
             p.handoff_reasons = set(clock['pauseReasons'])
@@ -316,18 +437,15 @@ def resume(p, resolution, kind='owner', play=True):
                     next='Inspect the prompt, exit the panel or discard its preview. Then recheck time.',
                     closePaths=[r['path'] for r in find(panel,name='CloseButton',px=True,
                                 **{'class':'WBP_SmallIconButton_C'})])
-    return _resume_clock(p, clock, panel, kind, resolution, stopped)
+    return _resume_clock(p, clock, panel, kind, resolution)
 
 
-def _resume_clock(p, clock, panel, kind, resolution, stopped=False):
+def _resume_clock(p, clock, panel, kind, resolution):
     from surface import press
     if clock['paused']:
         clock, b = clock_button(p, 'play', panel=panel)
         if p.batch_tick is None:
             p.batch_tick = clock['gameTimeTicks']
-    if stopped:
-        p.interrupt.unlink(missing_ok=True)
-    if clock['paused']:
         p.pausing = 'resume'
         try:
             press(p, b)
@@ -382,21 +500,42 @@ def run(p, job, plan, ops):
             verb = kw.pop('op')
             fn = ops[verb]
             predicates = [kw.pop(k, None) for k in ('_if','_expect','_byTicks')]
+            if verb == 'pause' and 'targetTicks' in kw:
+                require(index == len(plan)-1, 'A timed pause must end the plan')
             inspect.signature(fn).bind(p, **kw)
             steps.append((verb, fn, kw, *predicates))
         mon.cut = mon.n
         for index, (p.op, fn, kwargs, before, after, p.until) in enumerate(steps):
             p.last_action = None
+            if not (p.op == 'pause' and 'targetTicks' in kwargs and not before and done
+                    and done[-1]['op'] == 'choose'
+                    and done[-1]['result'].get('transition') == 'prompt no longer visible'):
+                p.choice_panel = None
             if p.op not in ('read','status','resume','owner_pause','alerts','ui','options') or (
                     index and p.op == 'resume'):
                 p.check()
-            save(marker, dict(job=job, step=index, op=p.op, ts=time.time()))
-            if p.mode=='city' and p.op not in ('read','status','resume','owner_pause','repair','watch'):
+            # A one-click modal can restart the clock immediately. Keep the same
+            # step marker live through confirmation and collection of its pause.
+            joined = p.op == 'pause' and p.choice_week is not None
+            if not joined:
+                save(marker, dict(job=job, step=index, op=p.op, ts=time.time()))
+            if not joined and p.mode=='city' and p.op not in ('read','status','resume','owner_pause','repair','watch'):
                 # Both operations immediately read the current UI themselves.
                 mon.sample(ui_next=not before and p.op in ('ui','alerts'))
             check(p,before)
             p.note('step', index=index)
+            if (p.op == 'choose' and index == len(steps)-2 and not after
+                    and not kwargs.get('hint') and not kwargs.get('expect') and p.batch_tick is None
+                    and (mon.manual or {}).get('kind') not in ('owner', 'repair')):
+                op, _, pause_args, condition, _, expiry = steps[-1]
+                if (op == 'pause' and pause_args.get('targetTicks') is not None and not pause_args.get('play')
+                        and not condition and expiry is None):
+                    _validate_week(p, **pause_args)
+                    p.choice_week = dict(marker=marker.read_text(encoding='utf8'),
+                                         targetTicks=pause_args['targetTicks'], seconds=pause_args.get('seconds',60))
             value = fn(p, **kwargs)
+            if p.op == 'choose':
+                p.choice_week = value.get('receipt', {}).get('weekStart')
             check(p, after, value)
             if p.op in ('play', 'speed'):
                 # The operator has reviewed the old prompt and set the clock.
@@ -412,6 +551,9 @@ def run(p, job, plan, ops):
     except Exception as exc:
         result = dict(ok=False, step=index, error=f'{type(exc).__name__}: {exc}',
                       unresolved=p.last_action, pending=plan[len(done):] if isinstance(plan,list) else [])
+        if (p.op == 'choose' and (p.last_action or {}).get('args', {}).get('choiceWeek')
+                and p.last_action.get('status') != 'not-dispatched'):
+            result['checkTimedPause'] = True
         if p.op is None:
             result['preflight'] = True
         if p.op in ('pause', 'speed', 'play', 'resume') and p.mode == 'city' and p.last_action:
@@ -425,8 +567,11 @@ def run(p, job, plan, ops):
                 result['error'] += '. Clock unknown. Check status before new input'
         p.note('stopped', **result)
     finally:
+        if p.choice_week:
+            save(marker, dict(load(marker), ended=True))
+        p.choice_week = None
         p.job = p.op = p.until = p.batch_tick = None
-        p.read_clock = p.last_ui = None
+        p.read_clock = p.last_ui = p.choice_panel = None
     result.update(job=job, done=done, mode=p.mode, seq=mon.n, changes=[e for e in mon.changes if e['seq']>seq])
     return result
 

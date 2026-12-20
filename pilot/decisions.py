@@ -369,6 +369,9 @@ def choose(p, id, choice, *, hint=False, expect=None):
         args["event"] = require(row.get("boundEvent"), "No bound button event")
     elif item["kind"] in {"pin", "site", "expedition", "channel"}:
         args["full"] = True
+    if (p.choice_week and item["kind"] == "modal" and not args.get("hold")
+            and "UserPaused" not in p.seen_pause):
+        args["choiceWeek"] = p.choice_week
     p.note("decision", prompt=id, choice=choice, title=item["summary"], caption=opt["label"])
     receipt = press(p, row, **args)
     rechecked = False

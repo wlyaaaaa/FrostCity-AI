@@ -2,8 +2,8 @@
 import { Reader, check } from './archive.mjs';
 
 export const content = 'Frostpunk2/Content/';
-export const companion = path => path.slice(0, -7) + '.uexp';
-export const short = path => path.split('/').at(-1).slice(0, -7);
+export const companion = path => path.slice(0, path.lastIndexOf('.')) + '.uexp';
+export const short = path => path.slice(path.lastIndexOf('/') + 1, path.lastIndexOf('.'));
 export const gamePath = name => name?.startsWith('/Game/') ? content + name.slice(6) + '.uasset' : null;
 
 export function metadata(b) {
@@ -32,7 +32,8 @@ export function metadata(b) {
                   size:int(i + 28), offset:int(i + 36) - b.length});
   }
   for (const e of exports) e.type = ref(e.classId)?.name ?? '';
-  return {names, imports, exports, ref, name};
+  const packageName = b.toString('utf8', 36, 35 + int(32));
+  return {names, imports, exports, ref, name, packageName};
 }
 
 export function packageData(archive, path) {
@@ -96,6 +97,11 @@ export function* mentions(b) {
 }
 
 export function choices(b, type) {
+  // These are individual choices, not an array on a containing event.
+  if (type === 'PXAdditionalChoiceType') {
+    const title = mentions(b).next().value;
+    return title ? [{...title,kind:'additional-choice'}] : [];
+  }
   if (type.endsWith('Dialog') || type === 'PXModal') {
     const hits = [];
     for (const {at} of mentions(b)) {

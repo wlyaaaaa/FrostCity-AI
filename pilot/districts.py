@@ -352,6 +352,7 @@ def district_enabled(p, i, enabled):
 
 
 def ability(p, i, ability, active=True):
+    """Use one district ability once. Check unresolved.ability and the tooltip on failure."""
     d, panel = _district_panel(p, i)
     name = ability.removeprefix("DA_")
     button = _single((n for n in panel if n.get("ability", "").removeprefix("DA_") == name
@@ -361,15 +362,30 @@ def ability(p, i, ability, active=True):
     before = _single((a for a in _abilities(p, d) if a["id"] == name), "visible ability")
     require(type(active) is bool and before["active"] is (not active), "ability already at target")
     require(active or button.get("checkable"), "not a toggle")
-    _activate(p, button, district=d["ref"])
+    if button.get("checkable"):
+        require(button.get("checkedPX") is before["active"],
+                f"{name} button and ability disagree. Inspect abilities with buttons:true. Do not repeat")
+    if button["class"] == "WBP_AbilityButton_C" and not button.get("requiresHold"):
+        press(p, button, district=d["ref"], abilityRef=before["ref"],
+              abilityOwner=d["actor"], wasActive=before["active"])
+    else:
+        _activate(p, button, district=d["ref"])
+
+    inspect = False
     def effect():
-        current = _abilities(p, d)
-        for a in current:
-            if a["id"] == name and (a["active"] is active or
-                    (active and (a["everUsed"] and not before["everUsed"]
-                     or a.get("phase") != before.get("phase")))):
+        nonlocal inspect
+        current = _abilities(p, d, buttons=inspect)
+        inspect = True
+        a = next((r for r in current if r["id"] == name and r["ref"] == before["ref"]), None)
+        if a:
+            # One-shot actions can finish before the first read. A toggle
+            # must actually reach the requested state, even on first use.
+            used = (a.get("everUsed") is True and before.get("everUsed") is False or
+                    "activatedTicks" in before and a.get("activatedTicks", 0) > before["activatedTicks"])
+            if a["active"] is active or (active and button.get("checkable") is False and used):
                 return {"before": before, "after": a, "visible": current}
-    return p.wait(effect, label="ability effect; inspect a possible modal before any further action")
+        p.last_action["ability"] = {"district": i, "before": before, "after": a}
+    return p.wait(effect, label=f"{name} active={active} (inspect unresolved.ability and UI, do not repeat)")
 
 
 def _account(p, city):

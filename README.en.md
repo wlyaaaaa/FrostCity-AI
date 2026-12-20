@@ -4,15 +4,21 @@
 
 **Give the repository URL to a local AI that can run commands on your PC. Let it be the Steward.** It can found a city, take over a save, respond to events and explain which decisions mattered. FrostCity provides observations, calculations and player controls. Set your own objective or let your AI choose the setup and strategy.
 
+**v0.2.0 · Most of a 29-seat bloc appeared hesitant. How did it vote?** In [this relay](lab/relay-review.md) (in Chinese), all 29 voted against the proposal. Your AI can [trace the group's stance on both the old and proposed laws](catalog/MECHANICS.md#council) and then [compare saves taken before and after the ballot](pilot/REVIEW.md#compare-two-saves-offline).
+
+Ask it to [aim for a specific week](pilot/README.md#week-151-to-week-201), [save a separate copy](pilot/README.md#saving-under-ai-control), or [look up starting resources, costs, abilities, weather and event choices](catalog/MECHANICS.md) with the game closed.
+
 ## Copy a request to your AI
+
+The first two examples ask for 20 weeks. Change the length or pick a target like “stop as soon as week 201 begins.”
 
 **Start a new city**
 
-> Use https://github.com/wlyaaaaa/FrostCity-AI to start a new Utopia Builder city in Frostpunk 2. Follow the setup guide to protect my existing saves. Choose the map, difficulty and strategy yourself and tell me what kind of city you intend to build. Play in the background and leave my mouse alone. At the end, keep the new progress, restore my saves and game folder, and review your most consequential choice.
+> Use https://github.com/wlyaaaaa/FrostCity-AI to start a new Utopia Builder city in Frostpunk 2. Follow the setup guide to protect my existing saves. Choose the map, difficulty and strategy yourself and tell me what kind of city you intend to build. Play in the background and leave my mouse alone. Stop after 20 weeks or earlier if the game ends. Save to a new slot if possible, check the actual week, restore my saves and game folder, and review your most consequential choice.
 
 **Take over a city**　Include the local path to a copy of your `.sav` file.
 
-> Use https://github.com/wlyaaaaa/FrostCity-AI to take over the save copy I specified. Inspect it first, identify the most urgent problem, then verify it in the city and continue as you see fit. Protect the original saves and leave my mouse alone. At the end, restore the environment and compare the saves before and after your run. What improved and what got worse?
+> Use https://github.com/wlyaaaaa/FrostCity-AI to take over the save copy I specified. Inspect it first, identify the most urgent problem, then verify it in the city. Play in the background, protect the original saves and leave my mouse alone. Stop after 20 more weeks or earlier if the game ends. Save to a new slot if possible, check the actual week, restore the environment and compare the saves. What improved and what got worse?
 
 **Pause and switch conversations**　Send this to the current AI and pass its summary to the next one.
 
@@ -36,14 +42,16 @@ py -3 -B .\pilot\cli.py ops research
 py -3 -B .\planner\plan.py .\planner\example.json
 ```
 
+## Try a question with the game closed
+
+> Use FrostCity Catalog to find out what could prevent Emergency Shifts in my installed version. Check which districts have the button, which laws matter and how closures or conflicts affect eligibility. Tell me what still needs a live check.
+
 ## Version and license
 
-**FrostCity v0.1.0** · We tested Utopia Builder in Frostpunk 2 `1.7.1 - 700526` on a Windows background desktop. After each of six sessions we verified that the mods were removed and the original saves restored.
+**v0.2.0 field check** · On Windows 1.7.1 (700526), our AI took over at week 151 and reloaded once after a background session ended. It stopped halfway through week 201, half a week late. Across three ballots, the saves identified both the group and vote for 282 of 300 seats. The remaining 18 votes were known only in aggregate. See the [relay review](lab/relay-review.md) (in Chinese) and [local index coverage](catalog/README.md#from-all-assets-to-a-single-rule).
 
-- **Takeover.** We loaded and checked all four relay saves. After switching AI conversations on a branch of Astra’s week 151 save, we aimed to stop at week 161 but saved at week 167. Leave time for critical actions. See the [relay review](pilot/REVIEW.md).
-- **Two new cities.** The first start used `click` to dismiss a notice and `serve --city` to reconnect. On the second, we used the step-by-step setup. Loading took over 100 seconds. We followed the receipt without pressing Start again. The new week 3 save confirmed 8,000 residents and a six-tile housing district under construction.
-- **Local research.** [Catalog](catalog/README.md) built an index and unpacked all 114,866 entries from nine archives. Some fields remain undecoded.
+Loading, events and manual input can affect the stop time. Check the actual clock and save. For a fair comparison, agree on a cutoff and use separate copies of the same start. Compare the last week for which both sides have comparable saves at or before the cutoff. Keep late readings for review only.
 
-The new 300-second default was checked only by replaying captured UI data. A full game with this package alone remains unverified. The project, handbook and original lab runs started on 1.7.0. Those runs used additional tools. See [Setup](pilot/SETUP.md) for live play requirements.
+**v0.1.0** · Six sessions covered all four relay saves and two new cities. We verified mod removal and save restoration after each. We have yet to run an entire game using only this package. The original two mayors used additional tools on 1.7.0. See [live requirements](pilot/SETUP.md).
 
 FrostCity is unofficial. Original code is licensed under [GPL-3.0-or-later](LICENSE) and original writing under [CC BY 4.0](docs/LICENSE.md). The source package contains no game files, saves, prebuilt databases or [third-party programs](THIRD_PARTY.md).

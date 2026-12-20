@@ -207,7 +207,7 @@ def run(home, request, submit=submit):
             deadline = time.monotonic() + 1
             while (load(home / 'current.json') or {}).get('job') == out['jobs'][-1] and time.monotonic() < deadline:
                 time.sleep(.01)
-        seconds = sum(s.get('seconds', 30) for s in steps if s['op'] in ('until', 'watch'))
+        seconds = sum(s.get('seconds', 30) for s in steps if s['op'] in ('until', 'watch') or 'targetTicks' in s)
         z = submit(home, steps, q.get('timeout', 120) + seconds)
         out['jobs'].append(z['job'])
         if z.get('pending') is True:
@@ -231,8 +231,16 @@ def run(home, request, submit=submit):
             ticks = math.ceil(float(q['at']) * 1680)
             seconds, severity = q.get('seconds', 60), q.get('severity', 'urgent')
             require(seconds > 0 and severity in ('info', 'act', 'urgent'), 'Invalid watch duration or severity')
-            plan.append(dict(op='watch', seconds=seconds, severity=severity,
-                             when=[{'path':'time.gameTimeTicks', 'is':'>=', 'value':ticks}]))
+            out['targetTicks'] = ticks
+            if hold:
+                # Fold only a plain final play. Preserve predicates on native steps.
+                play = bool(plan and plan[-1] == {'op':'play'})
+                if play:
+                    plan.pop()
+                plan.append(dict(op='pause', targetTicks=ticks, seconds=seconds, severity=severity, play=play))
+            else:
+                plan.append(dict(op='watch', seconds=seconds, severity=severity,
+                                 when=[{'path':'time.gameTimeTicks', 'is':'>=', 'value':ticks}]))
         choices = [i for i, s in enumerate(plan) if s['op'] == 'choose' and 'label' in s]
         if choices:
             out['unattempted'] = [s['op'] for s in plan]
@@ -258,34 +266,24 @@ def run(home, request, submit=submit):
                 if z['step'] == len(done):
                     out['stoppedOp'] = plan[z['step']]['op']
                 out['unattempted'] = [s['op'] for s in plan[z['step']+1:]]
+                if z.get('checkTimedPause'):
+                    out.update(unattempted=[], checkTimedPause=True)
         if wait:
             out['watchPassed'] = z['ok']
-        # Only an explicitly requested final watch can lead to a separate pause.
-        if hold and (z['ok'] or out.get('stoppedOp') == 'watch' and z['step'] == len(plan)-1):
+        if hold:
             out['pause'] = 'unconfirmed'
-            if not z['ok']:
-                require((z.get('unresolved') or {}).get('status') not in ('unknown', 'check'),
-                        'Inspect the last action before requesting a pause')
-                # A timed-out sample still owns the bridge. Let the service collect
-                # its late receipt before asking for a fresh clock. Never replay it.
-                pending = load(home / 'inflight.json')
-                deadline = time.monotonic() + q.get('timeout', 120)
-                while pending:
-                    require(pending['write'] is False, 'Outstanding input. Inspect status before continuing.')
-                    require(not (home / 'stop').exists(), 'Operator stop')
-                    require(time.monotonic() < deadline, 'Late read still pending. Pause not requested.')
-                    require(time.time() - load(home / 'service.json', {}).get('ts', 0) < 8,
-                            'Pilot service inactive or stale')
-                    time.sleep(.05)
-                    if load(home / 'inflight.json', {}).get('id') != pending['id']:
-                        break
-            clock, = read(timer)
-            if clock['paused']:
-                out['pause'] = 'no input'
-            else:
-                p = send([dict(op='pause')])
-                out['pauseJob'] = p['job']
-                out['pause'] = 'sent' if p['ok'] else p.get('error', 'unconfirmed')
+            if z['ok']:
+                result = done[-1]['result']
+                out['stopReason'] = result['reason']
+                if result['clock']['paused']:
+                    # Keep the first confirmed stop even if the subsequent
+                    # alerts read fails or the player resumes in between.
+                    out['stoppedTicks'] = result['clock']['gameTimeTicks']
+                    out['inTargetWeek'] = out['stoppedTicks'] // 1680 == ticks // 1680
+                out['pause'] = 'sent' if result.get('press') else 'no input'
+                out['watchPassed'] = result['reason'] == 'target'
+                if not out['watchPassed']:
+                    out.update(planOK=False, error='Timed pause interrupted: ' + result['reason'])
         # A paused order can change several ledgers at the same game tick.
         # Refresh the affected groups with the final clock, before displaying a brief.
         changed = set(out['done'])
@@ -332,6 +330,9 @@ def run(home, request, submit=submit):
                             paused=clock['paused'], reasons=clock.get('pauseReasons'), speed=clock.get('speed'))
         if wait:
             out['reachedNow'] = clock['gameTimeTicks'] >= ticks
+            if hold and clock['paused'] and 'stoppedTicks' not in out:
+                out['stoppedTicks'] = clock['gameTimeTicks']
+                out['inTargetWeek'] = clock['gameTimeTicks'] // 1680 == ticks // 1680
         limit, goal, excluded = q.get('limitHours'), q.get('goal', 500), q.get('excluded', 0)
         start = q.get('start') or opening(home, limit is not None)
         out.update(budget(clock, start, excluded, goal, q.get('hours', 5), after, limit))
@@ -347,7 +348,9 @@ def run(home, request, submit=submit):
                 except (IndexError, ValueError, RuntimeError) as exc:
                     out.setdefault('missing', {})[path] = str(exc)
         out['ok'] = z['ok'] and 'missing' not in out and (
-            not hold or clock['paused'] and out.get('pause') in ('sent', 'no input'))
+            not hold or out['watchPassed'] and out['reachedNow'] and clock['paused']
+            and out['inTargetWeek'] and clock['gameTimeTicks'] == out['stoppedTicks']
+            and out['pause'] == 'sent' and 'UserPaused' in clock['pauseReasons'])
     except Exception as exc:
         out['issue'] = str(exc)
     # An unsuccessful choice lookup or final read can still advance the cursor.

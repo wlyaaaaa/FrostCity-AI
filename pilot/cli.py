@@ -11,7 +11,7 @@ import sys
 import time
 from uuid import uuid4
 
-from core import Bridge, Pilot, Stop, dump, load, require, retry_io, save
+from core import Bridge, Pilot, Stop, dump, late_receipt, load, require, retry_io, save
 
 
 @contextmanager
@@ -22,6 +22,37 @@ def exclusive(home):
         f.seek(0)
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         yield
+
+
+def service_status(home):
+    service = load(home / 'service.json')
+    if not service:
+        return
+    age = time.time() - service['ts']
+    service.update(ageSeconds=round(age, 2), state='active' if age < 8 else 'unknown')
+    # An old heartbeat alone says nothing about ownership of the bridge.
+    if age >= 8 and os.name == 'nt':
+        import msvcrt
+        try:
+            with (home / 'service.lock').open('rb') as lock:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBRLCK, 1)
+                    service['state'] = 'stopped'
+                except PermissionError:
+                    service['state'] = 'delayed'
+        except OSError:
+            pass
+    return service
+
+
+def inflight_status(home):
+    q = load(home / 'inflight.json')
+    if q:
+        q['status'] = 'awaiting-receipt'
+        reply = load(home / 'reply')
+        if reply and reply.get('id') == q['id']:
+            q.update(late_receipt(q, reply))
+    return q
 
 
 def serve(home, mode, slow):
@@ -64,6 +95,8 @@ def serve(home, mode, slow):
                         result = dict(ok=False, error='Plan expired before start', job=ident)
                     else:
                         result = run(p, ident, job['plan'], ops)
+                    if p.bridge.last_late and p.bridge.last_late[0] == ident:
+                        result['lateReceipt'] = p.bridge.last_late[1]
                     # The next client may submit as soon as current.json disappears.
                     heartbeat()
                     save(home / (ident + '.result.json'), result)
@@ -72,6 +105,8 @@ def serve(home, mode, slow):
                     recent = time.monotonic() + 1
                 else:
                     started = time.monotonic()
+                    if p.mode != 'city' and (home / 'reply').exists():
+                        p.bridge.recover(idle=True)
                     mon.idle()
                     # Recheck the inbox immediately after a slow sample.
                     interval = .015 if started < recent else .075
@@ -93,9 +128,12 @@ def plan_input(value):
 
 
 def submit(home, plan, timeout):
-    require(not (home / 'current.json').exists(), 'Plan already in progress; see status')
-    service = load(home / 'service.json', {})
-    require(time.time()-service.get('ts',0)<8, 'Pilot service inactive or stale')
+    if current := load(home / 'current.json'):
+        raise Stop(f"Plan not submitted. Check result {current['job']} and status before new orders.")
+    service = service_status(home)
+    require(service, 'Plan not submitted. No service heartbeat. Check the run folder and service.')
+    if service['state'] != 'active':
+        raise Stop(f"Plan not submitted. Service {service['state']}. Check status and outstanding requests.")
     ident = uuid4().hex[:12]
     tmp = home / ('plan-' + ident + '.tmp')
     save(tmp, dict(id=ident, plan=plan, expires=time.time()+5))
@@ -106,19 +144,18 @@ def submit(home, plan, timeout):
         if result:
             return result
         time.sleep(.015)
-    return dict(job=ident, pending=True, current=load(home / 'current.json'),
-                message='Inspect result by id. Do not resubmit.')
+    return job_result(home, ident)
 
 
 def status(home, since, full):
     stamp = time.time()
     report = load(home / ('snapshot.json' if full else 'brief.json'), {})
     report['ageSeconds'] = {k:round(stamp-v,2) for k,v in report.get('observed',{}).items()}
-    report['service'] = load(home / 'service.json')
+    report['service'] = service_status(home)
     report['current'] = load(home / 'current.json')
     report['interrupted'] = (home / 'stop').exists()
     report['handoff'] = load(home / 'break.json')
-    report['inflight'] = load(home / 'inflight.json')
+    report['inflight'] = inflight_status(home)
     log = home / 'changes.jsonl'
     if since is not None and log.exists():
         with log.open('rb') as f:
@@ -154,14 +191,21 @@ def job_result(home, ident):
     require(re.fullmatch('[a-f0-9]{12}', ident), 'Expected the job ID returned by run')
     result = load(home / (ident + '.result.json'))
     if result is not None:
+        if not result.get('ok'):
+            request = inflight_status(home)
+            if request and request.get('job') == ident:
+                result.update(inflight=request, service=service_status(home))
         return result
     for state in ('interrupted', 'unstarted'):
         prior = load(home / f'{state}-{ident}.json')
         if prior:
             return dict(job=ident, ok=False, state=state, prior=prior,
                         error='Service restarted. Inspect the journal and current state before new orders.')
+    service = service_status(home)
     return dict(job=ident, pending=True, current=load(home / 'current.json'),
-                message='No result yet. Inspect status and the journal. Do not resend.')
+                service=service, inflight=inflight_status(home),
+                message='Inspect result by id. Do not resubmit.' if service and service['state']=='active'
+                else 'No fresh heartbeat. Check status and service ownership. Do not resend.')
 
 
 def main():

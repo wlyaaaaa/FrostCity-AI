@@ -109,11 +109,23 @@ return function(E)
         return buttons,ui.partialTree
     end
 
+    -- Same two checks used by the ability tooltip. An unreadable list is
+    -- unknown, and an empty list alone does not establish eligibility.
+    local function failedReasons(result)
+        local reasons = E.array()
+        E.each(result.FailedReasons, function(t)
+            local text = type(t)=="string" and t or t:ToString()
+            if text ~= "" and utf8.len(text) then reasons[#reasons+1] = text end
+        end)
+        return reasons
+    end
+
     local function abilityTiming(row, now, button, bars)
         local start, value
         if button then
             row.buttonPath, row.buttonActive = button.path, button.activePX
             row.buttonEnabled, row.innerEnabled = button.enabled, button.innerEnabled
+            row.buttonChecked = button.checkedPX
             row.requiresHold = button.requiresHold
         end
         if row.phaseName == "Cooldown" then
@@ -164,7 +176,16 @@ return function(E)
                     finishedTicks=E.try(function() return c.TimeFinished.ScaledTicks end),
                     active=utils:IsActorAbilityActive(pc,actor,t),
                     everUsed=utils:WasAbilityEverUsedInActor(actor,t)}
-                abilityTiming(row, now, buttons[actorRef .. ":" .. row.id], bars)
+                local button = buttons[actorRef .. ":" .. row.id]
+                abilityTiming(row, now, button, bars)
+                if button and not row.active then
+                    row.unlockFailures = E.try(function()
+                        return failedReasons(utils:HasActorUnlockedAbility(pc,actor,t))
+                    end)
+                    row.costFailures = E.try(function()
+                        return failedReasons(utils:CanAffordActorAbility(actor,t))
+                    end)
+                end
                 list[#list+1] = row
             end)
             if #list > 0 then

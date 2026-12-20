@@ -8,6 +8,7 @@ import time
 import zlib
 
 from checkpoint import read_copy
+from cli import inflight_status, service_status
 from core import load
 from state import _pick, brief
 from views import compact
@@ -111,7 +112,7 @@ def job_report(home, record, detailed):
         record["plan"] = [step.get("op") if isinstance(step, dict) else None for step in record["plan"]]
     record["resultFound"] = result is not None
     if result:
-        record.update(_pick(result, "ok step error seq preflight unresolved"))
+        record.update(_pick(result, "ok step error seq preflight unresolved lateReceipt"))
         done = result.get("done", [])
         record["checked"] = [item["op"] for item in done]
         if isinstance(record.get("plan"), list) and result.get("ok") is False:
@@ -124,6 +125,8 @@ def job_report(home, record, detailed):
                 if index == len(done):
                     record["checkEffectAt"] = index
                 record["unattempted"] = record["plan"][index+1:]
+                if result.get("checkTimedPause"):
+                    record.update(unattempted=[], checkTimedPause=True)
     return record
 
 
@@ -151,14 +154,12 @@ def handoff(home, selected=None):
     latest = observation(home)
     if not latest:
         issues.append("No observation. Clock and city state unknown.")
-    service = load(home / "service.json")
-    if service:
-        service["ageSeconds"] = round(time.time()-service["ts"], 2)
-    inflight = load(home / "inflight.json")
+    service = service_status(home)
+    inflight = inflight_status(home)
     return dict(issues=issues, service=service, stopRequested=(home / "stop").exists(),
                 closeRequested=(home / "close").exists(), pauseRecord=load(home / "break.json"),
                 current=current, queued=queued and queued["id"],
-                inflight=inflight and _pick(inflight, "id name args write expiry"),
+                inflight=inflight and _pick(inflight, "id job name args mode write expiry status error result"),
                 focus=focus, jobs=jobs, lastObserved=latest, saved=None)
 
 

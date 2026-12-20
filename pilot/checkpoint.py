@@ -1,11 +1,14 @@
 """Read or compare local copies of 1.5.0, 1.5.1, 1.7.0 or 1.7.1 city saves. Prints selected historical state, never a gameplay command."""
 import argparse
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 import hashlib
 import json
 import re
+import sqlite3
 import struct
+import sys
 import zlib
 
 SIG = bytes.fromhex("c1832a9e22222222")
@@ -179,21 +182,50 @@ def construction(b):
         yield instance[1].decode() if instance else "unresolved"
 
 
-def meter_log(b):
-    p = next(fields(b,"Death Event Log"))
-    count = number(b,p+237)
-    if count < 0 or count > 100000 or b"F_S2F_DeathEvent\0" not in b[p:p+120]:
+def death_summary(events):
+    # Multiple groups can have identical counts at the same tick. Retain each row.
+    weeks = {}
+    for row in events:
+        week = row["week"]
+        group = weeks.setdefault(week, dict(week=week, entries=0, count=0))
+        group["entries"] += 1
+        group["count"] += row["count"]
+    result = dict(entries=len(events), events=events, byWeek=list(weeks.values()))
+    if events:
+        result.update(firstTicks=events[0]["ticks"], lastTicks=events[-1]["ticks"],
+                      sumCounts=sum(row["count"] for row in events))
+    return result
+
+
+def meter_log(b, saved_ticks):
+    p, = fields(b, "Death Event Log")
+    count = number(b, p+237)
+    size = number(b, p+232)
+    if (count < 0 or count > 100000 or b"F_S2F_DeathEvent\0" not in b[p:p+120]
+            or size != (241+count*84 if count else 4) or p+237+size > len(b)):
         raise ValueError("unknown death log")
-    if count == 0:
-        return dict(entries=0)
-    s = b.index(b"ScaledTicks\0",p,p+600)+38
-    events = [(number(b,s),number(b,s+70))]
-    for j in range(count-1):
-        q = s+202+j*84
-        events.append((number(b,q),number(b,q+16)))
-    if any(t<0 or n<=0 for t,n in events) or number(b,p+232)!=241+count*84:
-        raise ValueError("unknown event layout")
-    return dict(entries=count, sumCounts=sum(n for t,n in events), lastTicks=events[-1][0])
+    events = []
+    for i in range(count):
+        # First row names TimeStamp and Count. Later rows reuse their name indexes.
+        if i == 0:
+            t = b.index(b"ScaledTicks\0", p+241, p+400)+38
+            if b"TimeStamp_" not in b[p+241:t] or b"Count_" not in b[t:t+70]:
+                raise ValueError("unknown event fields")
+            n = t+70
+        else:
+            t = p+594+(i-1)*84
+            n = t+16
+        ticks, people = number(b, t), number(b, n)
+        if (number(b, t-5) != 4 or number(b, n-5) != 4 or people <= 0
+                or not 0 <= ticks <= saved_ticks or (events and ticks < events[-1]["ticks"])):
+            raise ValueError("unknown death event")
+        events.append(dict(ticks=ticks, week=ticks//1680, count=people))
+    return death_summary(events)
+
+
+def special_causes(b):
+    p, = fields(b, "Special Cause Deaths")
+    return city_maps(b, p, "<i")
 
 
 def asset(b, p):
@@ -356,11 +388,16 @@ def history(b, field, struct_name):
     return b[q:end]
 
 
-def community_actions(b):
+def community_names(b):
     names = {}
     for _, _, guid, record in records(b, b"Community"):
         p, = fields(record, "Type")
         names[guid] = asset(record, p+34)[0]
+    return names
+
+
+def community_actions(b):
+    names = community_names(b)
     data = history(b, "ExecutionHistory", b"PXCommunityActionWithCommunity")
     # Tag names can be literal on first use or references to earlier names.
     rows, p = [], 9
@@ -403,6 +440,92 @@ def votes(b):
     return result
 
 
+class Checkpoint(dict):
+    """Keep representative identities in memory for pairing, outside the JSON report."""
+    representatives = None
+    vote_issue = "The saved council session could not be identified."
+
+
+def representatives(b):
+    names = community_names(b)
+    seats = {}
+    for p in fields(b, "voteResult"):
+        if not b.startswith(b"Community\0", p-64):
+            raise ValueError("unknown representative layout")
+        community = names.get(b[p-21:p-5])
+        result = re.match(rb"EPXVoteResult::(\w+)\0", b[p+116:p+180])
+        seed = number(b, b.index(b"MeshesData\0", p)-9)
+        q = b.index(b"VoteResultDetails\0", p)
+        voted = b[b.index(b"Voted\0", q)+15]
+        t = b.index(b"LastTimeGenerated\0", q)
+        born = number(b, b.index(b"ScaledTicks\0", t)+22)
+        obj = re.search(rb"PXRepresentative_(\d+)\0", b[t:t+512])
+        if not result or not obj or voted not in (0, 16):
+            raise ValueError("unknown representative fields")
+        key = (community, obj[1], seed, born)
+        if key in seats:
+            raise ValueError("duplicate representative")
+        seats[key] = (result[1].decode().lower(), bool(voted))
+    return seats
+
+
+def session_issue(b, vote):
+    p, = fields(b, "VotingHistory")
+    session = b[b.rindex(b"currentPhase\0", 0, p):p]
+    flag = session.index(b"HasFinishedVote\0")
+    if session[flag+(42 if session[flag+16] == 0 else 25)] != 16:
+        return "The council has no finished vote for this session."
+    agenda, _ = assets(session, session.index(b"Agenda\0")+22, pairs=True)
+    if list(agenda.values()) != [vote["policy"]]:
+        return "The council agenda no longer matches the last vote."
+    for field, key in ((b"AyeCount", "aye"), (b"NayCount", "nay"), (b"HesitateCount", "other")):
+        if number(session, session.index(field+b"\0")+len(field)+11) != vote[key]:
+            return "The council counts differ from the last recorded vote."
+    return None
+
+
+def latest_vote(before, after, vote):
+    totals = {k: vote[k] for k in ("aye", "nay", "other")}
+    size = sum(totals.values())
+    result = dict(vote, status="unavailable", byCommunity=[], unknown=size, unassigned=totals)
+    issue = getattr(after, "vote_issue", Checkpoint.vote_issue)
+    if issue:
+        return dict(result, reason=issue)
+    seats = after.representatives
+    if not seats or len(seats) != size:
+        return dict(result, reason="The representative list does not match the vote size.")
+    # Only a pre-vote copy on the ballot tick can identify the groups of replaced members.
+    original = getattr(before, "representatives", None) if before["ticks"] == vote["ticks"] else None
+    roster = original if original and len(original) == size else seats
+    # Some complete saves retain explicit results with Voted unset. Require every
+    # result to reconcile in that case. Never substitute Attitude or AyeChance.
+    explicit = Counter(choice for choice, _ in seats.values())
+    complete = explicit == Counter(totals) and all(key[-1] <= vote["ticks"] for key in seats)
+    remaining = totals.copy()
+    groups = {}
+    for key in roster:
+        community, _, _, born = key
+        if not community or born > vote["ticks"]:
+            continue
+        row = groups.setdefault(community, dict(community=community, aye=0, nay=0, other=0, unknown=0))
+        choice, voted = seats.get(key, (None, False))
+        if choice not in totals or not (voted or complete):
+            row["unknown"] += 1
+            continue
+        row[choice] += 1
+        remaining[choice] -= 1
+    if min(remaining.values()) < 0:
+        return dict(result, reason="The representative votes exceed a recorded count.")
+    unknown = sum(remaining.values())
+    if unknown == size:
+        return dict(result, reason="No retained vote could be linked to its community.")
+    result.update(status="partial" if unknown else "complete", unknown=unknown,
+                  unassigned=remaining, byCommunity=[groups[k] for k in sorted(groups)])
+    if unknown:
+        result["reason"] = "Some original representatives, results or community identities are missing."
+    return result
+
+
 def saved_choices(b, report):
     for key, fn in (("communityActions", community_actions), ("votingHistory", votes)):
         try:
@@ -413,6 +536,13 @@ def saved_choices(b, report):
             report[key] = rows
         except (ValueError, IndexError, struct.error):
             report["issues"].append("Unresolved "+key)
+    try:
+        report.representatives = representatives(b)
+        if report.get("votingHistory"):
+            report.vote_issue = session_issue(b, report["votingHistory"][-1])
+    except (ValueError, IndexError, struct.error):
+        if report.representatives is None:
+            report.vote_issue = "The representative records could not be read."
     try:
         parts = player(b)
     except (ValueError, struct.error):
@@ -479,8 +609,8 @@ def read_copy(file):
     if not version:
         raise ValueError("Unsupported save version. Saved state unknown.")
     b = b"".join(unpack(data,pos))
-    report = dict(key=hashlib.sha256(data[pos:]).hexdigest()[:10], version=version[1].decode(),
-                  week=number(header,header.index(b"CreatedOnWeek\0")+40), issues=[])
+    report = Checkpoint(key=hashlib.sha256(data[pos:]).hexdigest()[:10], version=version[1].decode(),
+                        week=number(header,header.index(b"CreatedOnWeek\0")+40), issues=[])
     for name, field in (("enabledDlc", "EnabledDLC"), ("requiredDlcIds", "RequiredDlcIds")):
         try:
             report[name] = dlc_names(header, field)
@@ -500,10 +630,11 @@ def read_copy(file):
     report["cities"] = cities(b,report["issues"])
     report["constructionInProgress"] = list(construction(b))
     saved_choices(b, report)
-    for key, fn in (("activeQuestIds",active_quests),("deathEventLog",meter_log)):
+    for key, fn in (("activeQuestIds", active_quests), ("specialCauseDeaths", special_causes),
+                    ("deathEventLog", lambda data: meter_log(data, report["ticks"]))):
         try:
             report[key] = fn(b)
-        except (ValueError, StopIteration, struct.error):
+        except (ValueError, IndexError, StopIteration, struct.error):
             report["issues"].append("Unresolved "+key)
     return report
 
@@ -511,8 +642,12 @@ def read_copy(file):
 def compare(before, after):
     def summary(r):
         keys = ("version", "playthrough", "key", "week", "ticks", "startup", "type", "enabledDlc",
-                "requiredDlcIds", "researchInProgress", "constructionInProgress", "deathEventLog", "issues")
-        return {k: r[k] for k in keys if k in r}
+                "requiredDlcIds", "researchInProgress", "constructionInProgress", "specialCauseDeaths", "issues")
+        result = {k: r[k] for k in keys if k in r}
+        if "deathEventLog" in r:
+            result["deathEventLog"] = {k: v for k, v in r["deathEventLog"].items()
+                                       if k not in ("events", "byWeek")}
+        return result
 
     result = dict(before=summary(before), after=summary(after))
     if not before.get("playthrough") or not after.get("playthrough"):
@@ -530,17 +665,32 @@ def compare(before, after):
         return dict(result, status="reversedTicks")
 
     changes, skipped = {}, []
-    for key in ("communityActions", "votingHistory"):
+    for key in ("communityActions", "votingHistory", "deathEventLog"):
         if key not in before or key not in after:
             skipped.append(key)
             continue
         a, b = before[key], after[key]
+        if key == "deathEventLog":
+            a, b = a["events"], b["events"]
         # A vanished community may lose its name. Compare the other retained fields.
         conflict = any(x[k] != y[k] for x, y in zip(a, b) for k in x
                        if x[k] is not None and y[k] is not None)
         if conflict or len(a) > len(b) or any(row["ticks"] < before["ticks"] for row in b[len(a):]):
             return dict(result, status="historyMismatch", history=key)
-        changes[key] = b[len(a):]
+        added = b[len(a):]
+        if key != "deathEventLog":
+            changes[key] = added
+            if key == "votingHistory" and added:
+                changes["latestVote"] = latest_vote(before, after, added[-1])
+        elif before["ticks"] == after["ticks"]:
+            skipped.append(key)
+        else:
+            start, end = before["ticks"], after["ticks"]
+            changes[key] = dict(afterTicks=start, throughTicks=end,
+                                **death_summary([row for row in added if row["ticks"] > start]))
+            boundary = [row for row in added if row["ticks"] == start]
+            if boundary:
+                changes[key]["atStartTick"] = boundary
     for key in ("activeQuestIds", "currentChallenges", "researchedOutcomes"):
         if key not in before or key not in after or "unresolved" in before[key] + after[key]:
             skipped.append(key)
@@ -584,15 +734,50 @@ def compare(before, after):
     return dict(result, status=status, elapsedTicks=after["ticks"]-before["ticks"], changes=changes, skipped=skipped)
 
 
+def fact_names(file):
+    """Read only unique titles from a local Catalog facts database."""
+    uri = Path(file).resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            rows = db.execute("""
+                SELECT kind, id, name FROM cards WHERE kind IN ('community', 'policy')
+                GROUP BY kind, id HAVING count(*) = 1 AND trim(name) <> ''
+                    AND name <> id AND name NOT LIKE '%{%'
+            """)
+            return {(kind, key): name for kind, key, name in rows}
+    except sqlite3.Error as exc:
+        raise argparse.ArgumentTypeError(f"Cannot read Catalog facts database: {exc}") from exc
+
+
+def add_fact_names(data, names):
+    """Annotate output only after comparing the original saved IDs."""
+    def label(row, kind):
+        if title := names.get((kind, row.get(kind))):
+            row[kind + "Name"] = title
+
+    for row in data.get("communityActions", []):
+        label(row, "community")
+    for vote in data.get("votingHistory", []):
+        label(vote, "policy")
+    if latest := data.get("latestVote"):
+        label(latest, "policy")
+        for row in latest["byCommunity"]:
+            label(row, "community")
+
+
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("copy", type=Path)
     parser.add_argument("after", nargs="?", type=Path, help="second copy from the same playthrough")
+    parser.add_argument("--facts", type=fact_names, metavar="DB", help="add policy and community names from Catalog")
     args = parser.parse_args()
     try:
         report = read_copy(args.copy)
         if args.after:
             report = compare(report, read_copy(args.after))
-        print(json.dumps(report, indent=2, allow_nan=False))
+        if args.facts:
+            add_fact_names(report.get("changes", report), args.facts)
+            sys.stdout.reconfigure(encoding="utf-8")
+        print(json.dumps(report, indent=2, allow_nan=False, ensure_ascii=not args.facts))
     except (OSError, ValueError, IndexError, zlib.error, struct.error) as exc:
         parser.error(str(exc))

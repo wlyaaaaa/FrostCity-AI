@@ -69,6 +69,23 @@ def append(path, obj):
         f.write(dump(obj) + '\n')
 
 
+def receipt_status(reply):
+    if reply.get('ok'):
+        return 'dispatched'
+    if str(reply.get('error')).endswith('expired, request not dispatched'):
+        return 'not-dispatched'
+    return 'check'
+
+
+def late_receipt(q, reply):
+    row = dict(id=q['id'], name=q['name'], status=receipt_status(reply))
+    if reply.get('error'):
+        row['error'] = reply['error']
+    if q['name'] in ('vmouse', 'shake') and reply.get('ok'):
+        row['result'] = reply['result']
+    return row
+
+
 class Bridge:
     def __init__(self, home):
         self.home = home
@@ -76,8 +93,10 @@ class Bridge:
         self.inflight = home / 'inflight.json'
         self.on_late_read = None
         self.heartbeat = None
+        self.connected = False
+        self.last_late = None
 
-    def recover(self):
+    def recover(self, *, idle=False):
         """A late receipt can be inspected, never replayed."""
         q = load(self.inflight)
         if not q:
@@ -86,10 +105,20 @@ class Bridge:
         if result and result.get('id') == q['id']:
             if not q['write'] and result.get('ok') and self.on_late_read:
                 self.on_late_read(q['name'],result['result'],result.get('clock',{}))
+            receipt = late_receipt(q, result)
             append(self.home / 'journal.jsonl', dict(event='late', ts=time.time(), request=q,
-                                                      result=result if q['write'] else 'late read'))
+                                                      result=result if q['write'] else receipt))
+            if job := q.get('job'):
+                self.last_late = job, receipt
+                path = self.home / (job + '.result.json')
+                if record := load(path):
+                    save(path, dict(record, lateReceipt=receipt))
+                elif (path := self.home / f'interrupted-{job}.json').exists():
+                    save(path, dict(load(path), lateReceipt=receipt))
             retry_io((self.home / 'reply').unlink)
             retry_io(self.inflight.unlink)
+        elif idle:
+            return
         elif time.time() > q['expiry'] + 2 and not (self.home / 'request').exists():
             raise Stop('No matching receipt. Inspect the bridge, clock and game before reconnecting.')
         else:
@@ -99,7 +128,9 @@ class Bridge:
         self.recover()
         path, reply = self.home / 'request', self.home / 'reply'
         require(not reply.exists() and not path.exists(), 'Unexpected pending bridge files')
-        wait = 105 if q['mode'] == 'loading' and not q['write'] else 8
+        startup = not self.connected and q['mode'] == 'menu' and q['name'] == 'ui_observe'
+        loading = q['mode'] == 'loading' and not q['write'] and q['name'] not in ('vmouse', 'shake')
+        wait = 105 if startup or loading else 8
         q.update(id=uuid4().hex, session=self.session,
                  expiry=int(time.time()) + (3 if q['write'] else wait))
         data = pack(q)
@@ -122,6 +153,7 @@ class Bridge:
             time.sleep(.004)
         result = load(reply)
         require(result and result.get('id') == q['id'], 'Mismatched bridge reply')
+        self.connected = True
         retry_io(reply.unlink)
         retry_io(self.inflight.unlink)
         return result
@@ -135,6 +167,8 @@ class Pilot:
         self.interrupt = home / 'stop'
         self.seen_pause = []
         self.ui_clock = {}
+        self.choice_panel = None
+        self.choice_week = None
         self.read_clock = self.last_ui = None
         self.pausing = None
         self.batch_tick = None
@@ -165,7 +199,7 @@ class Pilot:
         self.note('arrived', clock=clock)
 
     def check(self):
-        if self.interrupt.exists():
+        if self.interrupt.exists() or (self.home / 'close').exists():
             raise Stop('Operator stop; inspect before resuming')
 
     def sleep(self, seconds):
@@ -189,6 +223,19 @@ class Pilot:
             self.sleep(interval)
 
     def _call(self, name, args, write):
+        # A plain vmouse read enables the pointer. Only the UI probe may wait
+        # through startup. Never leave a delayed activation for a new operator.
+        pointer = name == 'vmouse' and self.op == 'read'
+        if pointer:
+            self.last_action = dict(name=name, args=args, status='not-dispatched')
+        if name == 'vmouse' and not args.get('off'):
+            self.check()
+            if not args and self.mode == 'menu' and not getattr(self.bridge, 'connected', True):
+                started = time.monotonic()
+                self.ui()
+                self.check()
+                require(time.monotonic() - started < 8,
+                        'Startup probe finished. vmouse not dispatched. Check the screen and operator control.')
         release = name == 'player_key' and args.get('release') is True
         if write and not release:
             self.check()
@@ -209,7 +256,9 @@ class Pilot:
                         if t['paused'] and self.ui_clock.get('pauseReasons') != self.seen_pause:
                             self.ui()
                 self.monitor.guard(self.op)
-        q = dict(name=name, args=args, mode=self.mode, write=write,
+                # Refreshing the world or HUD above can take several seconds.
+                self.check()
+        q = dict(name=name, args=args, mode=self.mode, write=write, job=self.job,
                  allowed={k:True for k in self.seen_pause if k != 'UserPaused'},
                  untilTicks=self.until)
         discard = self.op in ('build_cancel','trail_discard','grid_undo','grid_exit') or (
@@ -237,14 +286,19 @@ class Pilot:
             if any(tag in target for tag in ('.PauseButton', '.Speed1Button', '.Speed2Button', '.Speed3Button')):
                 require(self.pausing or self.op == 'speed' or self.slow, 'Use the speed or pause commands')
             self.note('action', name=name, args=args)
-            if not release:
-                self.last_action = dict(name=name, args=args, status='unknown')
+        track = (write and not release) or pointer
+        if track:
+            self.last_action = dict(name=name, args=args, status='unknown')
         self.read_clock = self.last_ui = None
-        r = self.bridge.send(q)
+        try:
+            r = self.bridge.send(q)
+        finally:
+            if track and 'id' in q:
+                self.last_action['id'] = q['id']
         if write:
             self.note('receipt', name=name, reply=r)
-            if not release:
-                self.last_action.update(status='dispatched' if r.get('ok') else 'check', detail=r.get('error'))
+        if track:
+            self.last_action.update(status=receipt_status(r), detail=r.get('error'))
         if r.get('detached'):
             self.mode = 'menu'
             self.note('city-detached', reason=r['error'])
@@ -262,6 +316,10 @@ class Pilot:
                 self.handoff_ticks = None
             if name=='ui_observe' or has_ui:
                 self.ui_clock = clock
+                # A choice's transition read includes the clock controls.
+                # A newer monitor observation replaces it before a timed pause.
+                if self.op == 'choose' or (self.op == 'pause' and self.choice_panel is not None):
+                    self.choice_panel = r['result']['values']['ui_observe'] if has_ui else r['result']
         if not write:
             self.read_clock = r.get('clock')
             self._observe(name,r['result'],r.get('clock',{}))

@@ -32,6 +32,8 @@ py -3 -B .\pilot\handoff.py $env:PILOT_HOME
 
 ~~~powershell
 $h = py -3 -B .\pilot\handoff.py $env:PILOT_HOME | ConvertFrom-Json -Depth 100
+$h.service
+$h.inflight
 $h.focus
 $jobId = $h.focus.lastNonClockInputJob
 if ($jobId) { py -3 -B .\pilot\handoff.py $env:PILOT_HOME --job $jobId }
@@ -39,6 +41,8 @@ if ($jobId) { py -3 -B .\pilot\handoff.py $env:PILOT_HOME --job $jobId }
 py -3 -B .\pilot\handoff.py $env:PILOT_HOME --save "$saveCopy"
 ~~~
 
+- 先看 `service.state`。`active` 表示距上次报到不足 8 秒。达到 8 秒时，Windows 上服务锁仍被占用为 `delayed`，锁已释放为 `stopped`，无法判定为 `unknown`。缺 `service` 表示没有报到记录。`delayed` 时先查 `current`、`inflight` 和 `cli.py result $jobId`，不要另开服务。
+- `inflight.status` 可能是等待回执（`awaiting-receipt`）、过期未发送（`not-dispatched`）、收到成功回执（`dispatched`）或需核查（`check`）。在任务结果或 `jobs` 中按请求编号核对迟到的 `lateReceipt`。回执只对应一次请求，不能证明整步生效，已停的计划不会因此继续。
 - `focus` 给出任务编号，详情在 `jobs`。一起看最近任务、最近一次非时钟操作所在的任务和最近一次发生过输入又中断的任务。后来的成功读取可能盖住之前的失败。旧的中断是否已解决，看后续证据。加 `--job` 可看该计划和每次输入、回执。迟到的写入回执另在 `lastLateWrite`，按请求编号核对。
 - `checked` 列出通过程序检查的步骤。`checkEffectAt` 从 0 起算，指出哪一步还要核实效果。`unattempted` 列出尚未尝试的步骤。按钮收到点击后，结果检查仍可能失败。再花资源、投票或做选择前，亲自核对队列、库存、现行法案或弹窗。找不到结果（`resultFound:false`）时往下看[中断核对](#中断核对)。
 - `lastObserved` 是带时间的观察。没有可读存档时 `saved` 为 null。`observedMinusSavedTicks` 只做时钟相减。两边各有一座同类型城市时，`candidateDifferences` 按［存档值，观察值］列出人口、空闲劳力、库存和部分需求中两边都有读数且不同的项。**城型和时钟都不能证明是同一条进度。** 先核对槽位和本局。计划还在运行时各文件可能相差一次更新，等它停稳重读。
@@ -55,12 +59,15 @@ $s.cities | ConvertTo-Json -Depth 8
 $s.activeQuestIds
 $s.researchInProgress
 $s.unfinishedBuildings
+$s.deathEventLog.byWeek | Format-Table week,entries,count
+$s.specialCauseDeaths
 ~~~
 
 - `key` 是压缩正文的短标识，与显示名无关。先看版本、开局配置、存档类型、周次、游戏刻度和缺项。每周 1,680 刻，每天 240 刻。暂停时仍可花资源，同一时刻也可能有不同进度。`enabledDlc` 和 `requiredDlcIds` 分别是存档头写明的启用和所需扩展包 ID。列表缺失或读不出时要求未知，兼容性还要看本机安装和游戏读档界面。
 - `cityKey` 只在单份存档内识别城市。按城核对人口和群体、闲置劳力、库存、需求、温度等级、五大问题和紧张度的现值、目标值。`needBalance` 只在两项都有数时用满足量减需求量，负数表示当时有缺口。总供暖和住房数字无法说明每片居民区是否暖和。
 - `TargetDemand` 为 `{}` 表示存档写了零项。缺整张表会进 `issues`。即使目标需求显示零，库存消耗和居民需求仍可能大于零。推算还能撑几天，要看实际库存变化和结算间隔。
 - `activeQuestIds` 来自活动列表和任务实例的对应关系，`researchInProgress` 是当前研究及能找到的进度。`constructionInProgress` 列出识别到的在建项目，单城清单另有按类型统计的 `unfinishedDistricts` 和 `unfinishedBuildings`。空列表、缺值和未解析编号都不足以排除工作仍在进行。
+- 单档的 `deathEventLog` 汇总该档保留的所有死亡记录。`events` 逐条列出刻度、周次和人数，同刻同人数的记录也分别保留。`byWeek` 按周汇总条数和人数。另看 `specialCauseDeaths` 里的特定死因计数。空表表示没有列出项目，不能据此认定各项都是零。死因表没有标出对应的事件，不能把数字加到日志里，也不能据此认定某一周的死因。
 - 读取器支持 PC 1.5.0、1.5.1、1.7.0、1.7.1。已读过这四版的单城理想国副本和 1.7.0 的特斯拉剧情副本。较早样本缺可识别的死亡事件记录。空聚落和多城仍待验证。
 
 ## 离线对比两份存档
@@ -76,13 +83,41 @@ $pair.skipped
 $pair.changes | ConvertTo-Json -Depth 8
 $pair.changes.communityActions | Group-Object action,community | Select-Object Count,Name
 $pair.changes.votingHistory | Format-Table ticks,policy,passed,aye,nay,other
+$v = $pair.changes.latestVote
+$v | Select-Object ticks,policy,passed,aye,nay,other,status,unknown,unassigned,reason
+$v.byCommunity | Format-Table community,aye,nay,other,unknown
+$d = $pair.changes.deathEventLog
+$d | Select-Object afterTicks,throughTicks,entries,sumCounts,firstTicks,lastTicks,atStartTick
+$d.byWeek | Format-Table week,entries,count
+$d.events | Format-Table week,ticks,count
 ~~~
 
 先看 `status`。`compared` 表示本局 ID 相同、游戏刻度递增，`elapsedTicks` 为相隔刻度。`sameTick` 仅按传入顺序列差异。本局 ID 缺失或不同、正文重复或时间倒退时只给原因和两端摘要。
 
 两份存档要么版本相同，要么按 **1.7.0 → 1.7.1** 的顺序传入。后一种已用单城理想国旧档加载后继续游玩、再保存的副本核对。跨版本时看 `versionWarning` 和 `skipped`，只比较两边能对应的读数。加载和更新本身也可能改变数值，不能把所有差异都归因于玩家操作。其余两份都能读出的跨版本组合返回 `differentVersion`。
 
-读旧档会保留本局 ID。能读出社群行动或投票历史时，早档记录必须与晚档开头吻合。冲突、缩短、后来多出发生在早档之前的事件都会返回 `historyMismatch`，不列差异。读档分支和记录截短都可能造成这种情况。记录吻合也排除不了分支，尤其要看 `skipped` 和两端的 `issues`。查完整清单请分别读单档。
+读旧档会保留本局 ID。两端能读出的社群行动、投票和死亡记录，早档都要与晚档开头吻合。冲突、缩短、后来多出发生在早档之前的事件都会返回 `historyMismatch`，由 `history` 指出冲突项，不列差异。读档分支和记录截短都可能造成这种情况。记录吻合也排除不了分支，尤其要看 `skipped` 和两端的 `issues`。查完整清单请分别读单档。
+
+**谁投了赞成票？** 若要复盘，尽量暂停在投票前另存一份，在表决结束后立即另存第二份。用两份副本对比。只要有新增投票，`changes.latestVote` 就列出最后一案。其余各案的总票数在 `changes.votingHistory`。
+
+要直接看议案和各派的游戏名称，可用与这局版本对应的 [Catalog 速查库](../catalog/README.zh-CN.md)。建库时选 `zh-CN`，把返回的 `$facts` 路径传给 `--facts`，在仓库根目录运行。
+
+~~~powershell
+$pair = py -3 -B .\pilot\checkpoint.py "$earlier" "$later" --facts "$facts" | ConvertFrom-Json -Depth 100
+$v = $pair.changes.latestVote
+$v | Select-Object policyName,policy,passed,aye,nay,other,status,unknown,unassigned,reason
+$v.byCommunity | Format-Table communityName,aye,nay,other,unknown,community
+~~~
+
+单档和双档都能加 `--facts`。`votingHistory` 也会补 `policyName`，`communityActions` 会补 `communityName`。只按类别和 ID 精确匹配，找不到唯一有效名称就只留 ID。名称取自库，票数仍以存档为准。
+
+- `byCommunity` 按社群或派别的资产名列出已确认的赞成、反对和其他票。`complete` 表示每票都有归属。`partial` 时各行只是已知票数。`unavailable` 只读总数和 `reason`。
+- 表决时刻的早档可以帮助认出后来被替换的代表。各行 `unknown` 表示知道属于哪一派、投向却不明的票。全案 `unknown` 已含这些票，还可能包括派别也不明的票。`unassigned` 是这批票按投向的合计。不要重复相加，也不要把未知当成弃权。
+- 读取器核对晚档的表决结束标记、议程和票数，只使用代表保留下来的投票结果。整场记录能与各项总数对齐时，个别代表的 `Voted` 标记可能仍未置位。记录不齐时只取有此标记的明确投票。投票后才生成的代表不计，不按倾向或现有席位补票。
+
+**本段死亡看 `changes.deathEventLog`。** 只统计早档刻度之后、晚档刻度以内的新增记录。恰好与早档同刻的新条目另列在 `atStartTick`。`entries` 为记录条数，有记录时 `sumCounts` 是所记人数之和，`firstTicks` 和 `lastTicks` 是首末记录的时刻。两档同刻或任一端读不出日志时跳过此项。
+
+**虚构示例。** 第 30 周和第 40 周的存档都保留着同样两条记录，合计 12 人。两档之间只能说“没有新增死亡记录”，不能断言无人死亡。第 50 周的存档又多了两条，第 43 周记了 3 人，第 46 周记了 4 人。复盘第 40 到 50 周时，填新增 2 条、合计 7 人。终档合计的 19 人里有 12 人早已记过。
 
 | 字段 | 能看出什么 |
 | --- | --- |
@@ -109,7 +144,7 @@ $last.data.world.time
 $last.data.world.hud
 $last.data.politics.council
 $plan = py -3 -B .\pilot\cli.py result $jobId | ConvertFrom-Json -Depth 100
-$plan | Select-Object ok,step,error,unresolved,pending
+$plan | Select-Object ok,step,error,unresolved,pending,lateReceipt
 $plan.done | Select-Object op,elapsed
 Get-Content -LiteralPath "$env:PILOT_HOME/journal.jsonl" | Select-String -SimpleMatch $jobId
 ~~~
@@ -123,10 +158,8 @@ Get-Content -LiteralPath "$env:PILOT_HOME/journal.jsonl" | Select-String -Simple
 
 先说选定的存档记录到哪、有没有实际加载成功，再说最后观察到哪、两者间缺什么证据。列出最后一个确认生效的动作、还没核实的结果和回来先查的事。解释成败时把当时可见的读数、当时的判断和事后推测分开。下次由接手的 AI 结合玩家目标、眼前的选项和实际剩余时间重新决定打法。
 
-<details>
-<summary>接力支线复盘示范 · 建议先想好自己的打法再展开</summary>
+**给玩家的复盘示例（虚构）**
 
-试用首版工具时，我们从第 151 周另开了一条接力支线，存到第 167 周。这条支线与原局第 201 周的存档分开，也不替代原比赛结果。
+> 我已在游戏里载入第 52 周的存档，当时研究还在进行。上次一直玩到第 54 周，画面上已经显示研究完成，但之后没再存档。接手时请从第 52 周的研究进度算起。
 
-已建温室从 1 座增至 2 座，粮食库存从 5,583 升到 10,975。每天的粮食需求从 321 降到 251，也帮了忙。只看这两份存档，算不出新增温室贡献了多少。紧张度则从 63 升到 69。接下来先看几天实际产粮和耗粮，再查哪些因素在推高紧张度。
-</details>
+首版实测过从接力副本另开支线、换 AI 对话和再次保存。**赛后再读**[两座城的原局对照](../lab/compare.md)，支线和原局分开看。

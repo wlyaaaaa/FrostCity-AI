@@ -1,12 +1,12 @@
 # FrostCity 机制查询
 
-[English](README.md) · [机制手册](../docs/mechanics/README.md)
+[English](README.md) · [按问题查游戏包](MECHANICS.zh-CN.md) · [七章玩法手册](../docs/mechanics/README.md)
 
 玩家和本机 AI 都能在游戏关闭时查价格、研究分支、法案效果和事件选项。先从自己有权使用的《冰汽时代 2》Windows 安装建库，再按中文、英文或内部编号查。这里不需要装模组、读存档、启动游戏或连入控制工具。资料里有剧透，也会出现本局没有启用的规则。
 
 ## 第一次建库与更新
 
-准备 Node.js 24 或更高版本和 npm。下面所有命令都在 **仓库的 catalog 目录**中用 PowerShell 运行。把占位路径换成你自己游戏里的 Paks 文件夹。游戏更新完成、退出游戏后再建库。只处理你有权读取和解包的未加密文件。
+准备 Node.js 24 或更高版本和 npm。下面所有命令都在 **仓库的 catalog 目录**中用 PowerShell 运行。把占位路径换成你自己游戏里的 Paks 文件夹。游戏更新完成、退出游戏后再建库。升级到这个版本后重新运行下方更新命令，旧库不含新增的包头和解码结果。只处理你有权读取和解包的未加密文件。
 
 ~~~powershell
 npm ci --ignore-scripts
@@ -33,7 +33,37 @@ node facts.mjs $facts tech 侦察员 / 'Raise Funds'
 
 更新检查依赖文件信息，不逐字节比对游戏。要强制重建，选一个新的缓存目录。更新保留旧文件，之前的查询仍可继续。用完并关闭查询后，可清掉专用目录里不再使用的旧库。源码和游戏目录都不要用来放数据库。
 
-**本机实测。** 这套 Windows 游戏装有扩展内容，主菜单显示 `1.7.1 - 700526`。用 Node.js 26.13.1 读取 9 个 Pak，共 114,866 个目录条目。主库约 331 MB，另给速查库、临时文件和旧库留空间。索引含 20,638 项资产、40,168 个本地化键、18,821 个字段和 300,200 条结构线索。另有 6,891 条部分解析记录和 2 条布局解析失败。不同版本和扩展包的数字会变。查不到字段时，先看 `notes`。
+**本机读取范围。** 在装有扩展内容的 Windows 版 `1.7.1 - 700526` 上，用 Node.js 26.13.1 建库。9 个 Pak 共 114,866 条目录记录，读完 44,861 份资产和 218 张地图的包头，选读其中 19,247 项的主体。98 张地图只取了玩法相关对象。其余 25,832 项仅有包头信息。本机没有加密条目。
+
+**实测有多少项读到字段？** 19,247 项中，8,116 项至少有一条明写字段或结构线索。其余 11,131 项中，7,630 项能顺引用继续查。另有 5,604 项留下部分读取记录，和前面的分类有重叠。仅有解锁标记、界面坐标、连线和名称的对象不计入这 8,116 项。数字按资产统计，不能换算成游戏机制的完成比例。
+
+**能还原到哪一步。** 先查[全库及缺口](#从全库查到单条机制)，再按[开局、建造、人口、气温、霜地、研究、议会、故事等问题](MECHANICS.zh-CN.md)找配置和条件。各模式、地图、难度和扩展的备用分支也会入库。选读了一个包，不等于已经还原里面的全部规则。
+
+`files` 收录全部目录项，`assets` 收录可读的 `.uasset` 和 `.umap` 包头。两类都能查包内名称、导入导出对象和跨包引用。`body=1` 表示建库时选读了主体，能读出哪些字段和线索要看 `fields`、`clues` 和 `notes`。`body=0` 只读包头。名称和引用可以帮助定位规则，不证明规则在这座城里生效。
+
+按实际导出类型选读游戏和扩展里的配置、蓝图、表、曲线、结构、枚举、输入与关卡序列。贴图、网格、音频等只查包头。独立曲线也可能只控制镜头、颜色或振动。跨包依赖按包头的实际挂载名匹配，保留导入记录里的编号。`refs.kind='import'` 来自包导入，`name` 仅来自名称表。原始词干仍可在 `names` 里查。
+
+## 从全库查到单条机制
+
+要查哪些建筑的建造表里出现了核心，先筛建筑类型，再把资源编号限定在建造记录里。这样可以避开同一文件里的维护和产出表。下面用首项的路径追查每份配置。
+
+~~~powershell
+node mechanics.mjs $db coverage --by type
+node mechanics.mjs $db coverage --type PXBuildingType --by kind
+$buildings = node mechanics.mjs $db list --type PXBuildingType --kind construction-layout --value DA_CoresResource --limit 5 | ConvertFrom-Json
+$buildings
+node mechanics.mjs $db trace $buildings[1].path --kind construction-layout --value DA_CoresResource
+node mechanics.mjs $db list --type PXGameplayAction --find 'Raise Funds'
+node mechanics.mjs $db trace DA_RequestFunds_GA --kind incoming
+node mechanics.mjs $db trace DA_RequestFunds_CA --kind cooldown-layout
+node mechanics.mjs $db trace DA_RequestFunds_GA --kind gap
+~~~
+
+每条命令首行是汇总，之后才是结果。加 `--offset` 接上 `nextOffset` 翻页。`coverage` 默认列全部分组，`list` 和 `trace` 默认每页 20 条。若总数为零，先换筛选条件。建造布局有多份时，按对象和偏移分开看，不能直接相加。
+
+- **找类型或字段。** `--by` 可选 `type`（实际类型）、`base`（父类）、`domain`（目录分组）、`kind`（证据种类）、`field`（字段名）。前两条命令和 `list` 都能用同名筛选项，例如 `--domain Configs/Buildings`。筛选先选资产，汇总仍统计这些资产的全部记录。`--value` 在存储的 JSON 中区分大小写查子串，包括键名，和 `--field` 或 `--kind` 匹配同一行。
+- **区分读到了什么。** `files` 是包目录，`indexed` 是入库资产总数。`matched` 按资产计数。`header` 只查了头部，`body` 尝试读主体。`data` 是至少有一个直接字段（`fields`）或一条结构线索（`structures`）的资产数，重合只算一次。字段含明确写入的引用、零掩码，排除 null 和标记为跳过的值。线索可能只是脚本常量。主体中两者都没有的用 `--has unread` 找，其中有引用线索或向外关联的用 `--has referenceOnly` 找。文字、名称和导入本身都不能证明玩法。用 `--has notes` 看有解析问题的资产，已读部分仍可查。
+- **继续追查。** `trace` 接短名、完整路径或本库的数字 id。看 `entries` 确认来源包，`idx` 和 `owner` 对照所属对象，`uexpOffset` 是伴随文件内偏移。`--kind note` 查中断原因，`--kind gap` 列主体中未读到字段或结构线索的导出对象。`--kind name` 看名称关联，`--kind import` 查导入，`--kind incoming` 反查谁关联了它。用 `neighbor.path` 接着查。筹款入口另有直接写出的动作路径，可在 `community-action-path` 里与名称关联对照。冷却、金额和实际能否操作仍要对照本局面板。
 
 ## 从一条规则查到根据
 
@@ -68,6 +98,54 @@ node facts.mjs $facts guide 住房 --full
 研究查 `tech`，引用基石解锁的研究查 `cornerstone`，分支查 `variant`，法律查 `law`，政策查 `policy`，按钮查 `button`。名称相同的按钮不一定做同一件事。统计里的 `named` 表示标题与编号不同，`summarized` 表示有摘要，`multipleMainTexts` 表示有多段主体文本。这些数字只反映收录情况。
 
 随项目提供的中文手册会按节收入 `guide`。用 `--full` 看 Markdown 原文、表头、文件名和起始行。数字紧跟中文单位也能搜到原文中间有空格的写法。手册是作者分析，保留其中的游戏设定、实测和推断之分。`$index.handbookFiles` 为 0 时没有收录手册，其他分类仍可查。
+
+### 从眼前的选择查到配置
+
+先用 `node facts.mjs $facts --stats` 看本机有哪些分类。下面的查询从简体中文和英文对照库取数。多个关键词须同时命中。长表在摘要里只显示条数，用 `--full` 展开完整参数和来源。资源名命中也可能来自费用、条件或退款，查清字段再算账。
+
+~~~powershell
+node facts.mjs $facts building 煤炭 预制部件 / building DA_E_AdvancedCoalMine_Base --full
+node facts.mjs $facts tech DA_S3_QuestResearch_Dome_ResearchTopic --full
+node facts.mjs $facts choice DA_FactionWar_SecondSpread_Lens --full / message DA_FactionWar_SecondSpread_Lens
+node facts.mjs $facts effect DA_RequestFunds_GA Moderate --full / vote PromisedAye
+node facts.mjs $facts scenario 地平线 / map 铜 / frostland DA_ConnectionLvl1
+node facts.mjs $facts statistic 饥饿 / cycle 饥饿 / growth --full
+node facts.mjs $facts weather DA_S3_StormEffects_Blackout --full / temperature DA_TemperatureLevel4
+node facts.mjs $facts binding 驯鹿 / curve FC_ResearchSpeedCurve --full
+node facts.mjs $facts proximity 居住区 热能需求 / proximity DA_Extraction DA_Squalor --full --limit 2
+node facts.mjs $facts ability 开采区 应急班次 --full / faction 'Earliest Week' / utopia-node 废墟集市
+node facts.mjs $facts unlock DA_Extreme_Merit --full / variant DA_GeneratorUpgradeLvl1_Dominion --full
+~~~
+
+- **建造和研究。** 在 `economy-layout` 里分开看新建、升级、修理、拆除和运转。用工保留负号。旧的 `construction-layout` 把用工写成正数，两条线索可能指向同一笔用工。研究的 `topicChecks` 是条件引用，`layouts` 是界面位置，图上的连线不能证明必须先研究什么。
+- **事件和条件。** `choice` 的 `actions` 对应该槽，`preset` 展开引用的预设动作，也能用 `preset-action` 按编号单查。`messageContext` 和单查 `message` 的内容属于整条消息。另列的 `alternate` 是独立文字和动作组，触发时机未知。空动作、空文字或只有文字的槽位都不能证明选了没后果。`effect` 的 `branch` 标明分支，`group`、`conditions` 和 `targets` 保留条件组及目标。多个筛选条件见 `selectors`，多行数值见 `rows`。投票配置 `vote` 的 `inferredAttitude` 是推断，不能当作本轮票数。
+- **开局及变化。** `scenario` 查开局引用，`map` 按地图资产和资源统计矿藏生成组件，不能由组件数量算储量。`cycle-group` 区分主城、殖民地等不同清单。`binding` 查动态修正实际引用的曲线，再用 `curve` 查曲线编号。以上都是离线配置，本局分支、产量与时间要在游戏里核对。
+- **容量、磨损和地图。** 用 `effect AllStockpileLimits` 查仓储容量，`exchange` 查库存交易，`amount` 查明写的预设量，`wear` 查磨损关联。用 `scenario DA_Sandbox_SP` 查脚本包，用 `frostland` 查候选池、关卡和站点。
+- **相邻区域与解锁。** `proximity` 按 `sides` 分开列对应区域、接收和发出配置、关联效果。开采区的两条脏污规则分别写着 2 和 1，要对照研究条件，不能相加。`abilityGroups` 追到区域引用的能力组。`checkedBy` 和 `setBy` 分别指向做检查、写入状态的对象。检查也可能用于排除互斥分支。法律的政策列表取自 `law-layout`，其余引用在明细里。若修正未在本地写出目标，`effect` 标为 `target unspecified`。
+
+### 看同名选项究竟差在哪
+
+更新工具后先重跑上面的 `refresh.mjs`，改用它返回的两个新库。仍指向旧文件时只能看到旧结果。按事件名、选项文字、资源或内部编号查 `choice`，用 `--full` 展开每个槽位自己的动作和条件。
+
+~~~powershell
+node facts.mjs $facts choice 营救行动 --full --limit 3
+node facts.mjs $facts choice DA_Sandbox_SFD_DiggingSite_01_LVL1_Finished
+node facts.mjs $facts choice DS_01_Sandbox_LVL3
+node facts.mjs $facts choice DA_MartialLaw_Third_Modal_SmallLens 支付赔偿
+node catalog.mjs asset $db DA_Sandbox_SFD_DiggingSite_01_LVL3_Finished clues
+~~~
+
+以本次实测为例，营救行动中两个去往本城的选项文字相同。槽 1 的运输队配置为 5 个核心，槽 2 为 2,500 预制部件。两边都有 `DA_Challenge_DepletedCores` 条件，只有槽 1 明写了 `ChallengeAbsent=true`。实际出现哪一个要看本局挑战和界面。不要把两份物资相加，也不要拿槽号直接点击。
+
+蹒跚洞穴的加速与安全选项分别写着 5 周和 10 周。挖掘进行中的叫停动作可查 `cancel`，到达阶段末尾的同名选项可能走另一套动作。看 `start.maps` 的出发资源表、`candidates` 中按奖励键找到的配置，以及 `city`（城市库存）或 `player`（玩家库存）动作。三个奖励组按原顺序保留，组的触发规则未知，不能据此认定净收益或成功率。
+
+支付赔偿时，`stockpile 暖券 120` 是条件里的库存数字，`player 暖券 -120` 才是玩家库存变化。两组 `requirements` 保留原顺序，库存数字和标志不能单独确定条件正反。缺字段、数组为空或只读到选项文字，都不能排除脚本另有处理。
+
+查 `choice` 时，先看单个选项的 `actions` 和两组 `requirements`。整条消息还可能单独带动作、条件、时间常量或一组文字与动作，见 `messageContext`。这些字段的触发时机未知，不能算到每个选项头上。比如查 `DA_FactionWar_SecondSpread_Lens` 时，几个选项共用同一条消息。用 `DA_C1_GatherRelics_Choice` 可以查单独定义的额外选项，槽 0 只表示这份配置里的第一项。
+
+本次读取到 1,703 个消息选项、738 个霜地抉择选项和 6 个独立选项。合计 2,447 个，其中 1,613 个写有直接动作，552 个有条件，455 个两者都有。其余 834 个的直接动作数组为空，其中 97 个仍有条件。另有 569 个对话文本槽，只有文字结构，无法从中确定动作。槽位可能只用于占位、动态填字或未启用的内容。
+
+主库 `clues` 用 `choice-actions` 对应同路径、对象编号和偏移量的 `options`，用 `message-context` 查同路径、同对象整条消息的设置。预设动作可按 `referencePath` 到 `predefined-actions` 查原配置，`omitted` 表示未写出数组。出发和追加奖励的 183 个动作里，182 个有键，均能对上 `digging-reward`，1 个未写奖励键。不能据此认定这一趟没有其他收益。展开后 `wrapper` 是包装动作编号，`idx` 是各自资产内的对象编号。
 
 ### 挑战、法案与城市修正
 
@@ -106,6 +184,8 @@ SQL 连接只读。`?` 后的参数按字符串绑定，比较数值可用 SQLit
 | `refs`、`clues` | 引用与按结构识别出的资源表、条件组、时间常量等。资源表可能是建造、修理、维护或生产用量。脚本常量不能单独证明事件走向。 |
 | `effects` | 一行是一组目标与效果。同一效果可占多行。共享模板时按 `template_path`、`template_idx` 定位数值。 |
 | `notes` | 对象解析失败或只读出一部分的记录，前面已解析的字段仍可用。 |
+
+**只读出一部分，还能用吗？** 运行 `node catalog.mjs asset $db DA_Food_Progress fields`，再把末尾的 `fields` 换成 `notes`。在同一资产里，按 `idx` 对照两次结果。本次实测中，编号 1 的对象在解析中断前已读出 `Cornerstone`，可以据此查到关联的基石。仅凭这条引用无法判断必须接受还是必须排除该基石，实际条件要回游戏核实。
 
 基础表按 `asset_id = assets.id` 关联。对象内偏移量 `at` 加上 `objects.pos` 才是伴随导出文件内的位置。`files.pos` 是包内偏移量。
 

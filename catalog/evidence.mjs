@@ -1,7 +1,19 @@
 /** Narrow native layout recognition. Keep independent evidence separate from named fields. */
-import { Reader } from './archive.mjs';
-import { header } from './properties.mjs';
-import { gamePath } from './package.mjs';
+import { council } from './council.mjs';
+import { factions } from './factions.mjs';
+import { Reader, check } from './archive.mjs';
+import { header, actionList } from './properties.mjs';
+import { choices, gamePath } from './package.mjs';
+import { tableFacts } from './tables.mjs';
+import { economy, constructionRole } from './economy.mjs';
+import { conditions } from './conditions.mjs';
+import { weather } from './weather.mjs';
+import { scenarios } from './scenarios.mjs';
+import { frostland } from './frostland.mjs';
+import { population } from './population.mjs';
+import { unlocks } from './unlocks.mjs';
+import { proximity } from './proximity.mjs';
+import { triggers } from './triggers.mjs';
 const build = Buffer.from('010401030003','hex');
 
 // A serialized map begins with a zero removal count. Require every pair to be a
@@ -20,11 +32,27 @@ function resourceMap(pkg, b, at, floating = false) {
   return {values:Object.fromEntries(pairs), end:at + 8 + n * 8};
 }
 
+// Template holders and stockpile modifiers share the same optional suffix.
+function modifierDetails(pkg,r,present) {
+  try {
+    const extra = {};
+    if (present.includes(1)) {
+      const attr = pkg.ref(r.i32());
+      check(attr?.type==='PXAttributeType','modifier attribute');
+      extra.attribute = attr.name;
+    }
+    if (present.includes(2)) extra.key = optionText(r);
+    if (present.includes(3)) extra.code = r.byte();
+    if (r.p===r.b.length-4) return extra;
+  } catch { /* Keep the independent template or resource map. */ }
+}
+
 // Native classes have no cooked field declarations. Match bounded substructures
 // and retain raw operator codes. A single imported topic can be an exclusion.
 function* native(pkg, obj, b) {
   const r = new Reader(b, 4), type = obj.type;
-  const present = header(r).filter(v => !v.zero).map(v => v.index);
+  const fields = header(r);
+  const present = fields.filter(v => !v.zero).map(v => v.index);
   const at = r.p;
   if (type === 'PXCompositeRequirement' && present.includes(1) && r.p + 5 <= b.length) {
     const operator = present.includes(0) ? r.byte() : null;
@@ -33,6 +61,18 @@ function* native(pkg, obj, b) {
     const children = Array.from({length:count}, () => r.i32());
     if (children.every(n => n > 0 && pkg.ref(n)?.type.includes('Requirement')))
       yield [at,'requirement-group',{operator,children}];
+  } else if (['PXStatisticRequirement','PXNeedRequirement'].includes(type) && present[0]===0 && at+8<=b.length) {
+    const idx = r.i32(), other = pkg.ref(idx);
+    if (idx>=0 || !other || type!==other.type+'Requirement') return;
+    const value = {idx,asset:other.name,type:other.type};
+    const zeroSlots = fields.filter(v=>v.zero).map(v=>v.index);
+    if (zeroSlots.length) value.zeroSlots = zeroSlots;
+    if (present.includes(1) && r.p+4<=b.length-4) {
+      const n = type==='PXStatisticRequirement' ? r.i32() : r.take(4).readFloatLE();
+      if (Number.isFinite(n)) value.threshold = n;
+    }
+    if (present.includes(2) && r.p<b.length-4) value.slot2 = r.byte();
+    yield [at,'requirement-reference',value];
   } else if (type === 'PXPlayerAffinityRequirement' && present.join() === '0,2' &&
              at + 14 <= b.length && b.readUInt16LE(at) === 0x300) {
     const axis = pkg.names[b.readInt32LE(at + 2)];
@@ -42,10 +82,35 @@ function* native(pkg, obj, b) {
     const idx = r.i32(), ref = pkg.ref(idx);
     if (ref?.type === 'PXPolicyType')
       yield [at,'requirement-reference',{idx,asset:ref.name,type:ref.type,flag:present.includes(2) ? r.byte() : null}];
+  } else if (type === 'PXStockpileRequirement' && present[0]===0) {
+    const map = resourceMap(pkg,b,at);
+    if (map) yield [at,'stockpile-requirement',{resources:map.values,
+      flag:present[1]===1 && map.end<b.length-4 ? b[map.end] : undefined}];
+  } else if (type === 'PXBuildingWithTagRequirement' && present[0] === 0) {
+    const n = r.u32();
+    if (!n || n*8+r.p+4 > b.length) return;
+    const tags = Array.from({length:n},()=>[pkg.names[r.i32()],r.i32()]);
+    if (tags.every(([name,suffix])=>!suffix && name?.includes('.'))) {
+      const value = {tags:tags.map(([name])=>name)};
+      for (const {index,zero} of fields) {
+        if (index===1 || index===2) value['slot'+index] = zero ? 0 : index===1 ? r.byte() : r.i32();
+      }
+      yield [at,'building-tag-requirement',value];
+    }
   } else if (type.endsWith('Requirement') && present[0] === 0 && at + 4 <= b.length) {
     const idx = r.i32(), other = pkg.ref(idx);
-    if (idx < 0 && other?.name.startsWith('DA_') || idx > 0 && other?.type.endsWith('Requirement_C'))
+    // A positive count can accidentally resolve to an unrelated local export.
+    if (idx < 0 && other?.name.startsWith('DA_') || idx > 0 && type === 'PXBlueprintRequirement' &&
+        other && pkg.ref(other.outer) === obj)
       yield [at,'requirement-reference',{idx,asset:other.name,type:other.type}];
+    if (type==='PXDiggingSiteExpeditionStateRequirement' && other?.type==='PXDiggingSiteType' &&
+        present[1]===1 && r.p+8<=b.length && !r.i32()) {
+      const n = r.u32(), start = r.p;
+      if (!n || start+n*8+5>b.length) return;
+      const states = Array.from({length:n},()=>[pkg.names[r.i32()],r.i32()]);
+      if (states.every(([s,i])=>!i && s?.startsWith('EPXDiggingExpeditionState::')))
+        yield [start,'expedition-states',{states:states.map(([s])=>s),flag:present[2]===2 ? r.byte() : undefined}];
+    }
   } else if (type === 'PXEconomySizeModifierEffect') {
     const map = resourceMap(pkg,b,at,true);
     if (map) yield [at,'size-modifier',map.values];
@@ -53,38 +118,23 @@ function* native(pkg, obj, b) {
     const template = pkg.ref(r.i32());
     if (template?.type === 'PXModifierEffectTemplate') {
       const path = gamePath(pkg.ref(template.outer)?.name);
-      if (path) yield [at,'effect-template',{path}];
+      if (!path) return;
+      // These belong to the local holder, not the shared effect's value.
+      yield [at,'effect-template',{path,...modifierDetails(pkg,r,present)}];
     }
   } else if (/^PX(Stockpile|NeedRequired)ModifierEffect$/.test(type) && present[0] === 0) {
     const map = resourceMap(pkg,b,at);
-    if (map) yield [at,'resource-map',map.values];
-  } else if (/^PX(Statistic|StatisticRatio|NeedRatio|AbsenceRatio|EconomyResourceRatio|AbilityCostRatio)ModifierEffect$/.test(type)
-             && present[0] === 0 && at + 20 <= b.length && r.i32() === 0 && r.i32() === 1) {
-    const ref = pkg.ref(r.i32()), integer = type === 'PXStatisticModifierEffect';
-    const amount = integer ? r.i32() : b.readFloatLE(r.p);
-    if (['PXStatistic','PXNeed','PXAbsenceType','PXResource'].includes(ref?.type) && Number.isFinite(amount))
-      yield [at,integer ? 'statistic-effect' : type === 'PXStatisticRatioModifierEffect' ? 'statistic-ratio' : 'ratio-effect',
-        {target:ref.name,amount}];
-  } else if (type === 'PXTagValueModifierEffect' && present[0] === 0 && [1,3].includes(present[1])
-             && at + 18 <= b.length && b.readUInt16LE(at) === 0x300 && !b.readInt32LE(at+6)) {
-    const tag = pkg.names[b.readInt32LE(at+2)], amount = b.readFloatLE(at+10);
-    if (tag && Number.isFinite(amount)) yield [at,'tag-effect',{tag,slot:present[1],amount}];
+    if (!map) return;
+    r.p = map.end;
+    const extra = type==='PXStockpileModifierEffect' && modifierDetails(pkg,r,present);
+    if (extra) yield [at,'stockpile-effect',{resources:map.values,...extra}];
+    else yield [at,'resource-map',map.values];
   } else if (/^PX(NaturalGrowth|Fervor)ModifierEffect$/.test(type) && present[0] === 0 && b.length === at + 8) {
     yield [at,'integer-effect',r.i32()];
-  } else if (/^PX(Trust|CommunityTrust|EconomyRatio|WorkforceRatio|ExplorationSpeed|ResearchTime|Unit|DepositRatio|ProductionEfficiency)ModifierEffect$/.test(type)
-             && (present[0] === 0 || type === 'PXEconomyRatioModifierEffect' && present[0] === 1)
-             && at + 8 <= b.length) {
+  } else if (/^PX(Trust|CommunityTrust|WorkforceRatio|ExplorationSpeed|ResearchTime|Unit|DepositRatio|ProductionEfficiency)ModifierEffect$/.test(type)
+             && present[0] === 0 && at + 8 <= b.length) {
     const amount = b.readFloatLE(at);
-    const attribute = present[1] === 3 && at + 12 <= b.length ? pkg.ref(b.readInt32LE(at+4)) : null;
-    if (!Number.isFinite(amount)) return;
-    if (type === 'PXEconomyRatioModifierEffect') {
-      const both = present[0] === 0 && present[1] === 1;
-      if (both && at + 12 > b.length) return;
-      const values = both ? [amount,b.readFloatLE(at+4)] : [amount];
-      if (values.every(Number.isFinite)) yield [at,'economy-ratio',{
-        ...Object.fromEntries(values.map((v,i)=>[present[i] ? 'demand' : 'supply',v])),
-        attribute:attribute?.type === 'PXAttributeType' ? attribute.name : undefined}];
-    } else yield [at,'scalar-effect',amount];
+    if (Number.isFinite(amount)) yield [at,'scalar-effect',amount];
   } else if ((type === 'PXNeedFulfilmentModifierTarget' || type === 'PXDepositModifierTarget') &&
              at + 8 <= b.length && r.i32() === 0) {
     const count = r.u32();
@@ -98,8 +148,218 @@ function* native(pkg, obj, b) {
   }
 }
 
+const slots = r => header(r).filter(f=>!f.zero).map(f=>f.index);
+function rewardKey(pkg,r) {
+  check(slots(r).join() === '0', 'reward key layout');
+  return pkg.name(r.i32(),r.i32());
+}
+
+function digStart(pkg,idx) {
+  const r = new Reader(pkg.body(pkg.ref(idx)),4);
+  check(slots(r).join() === '0,1', 'expedition layout');
+  const site = pkg.ref(r.i32()), setup = slots(r);
+  check(site?.type === 'PXDiggingSiteType', 'expedition site');
+  let key = null;
+  if (setup[0]===0) { key = rewardKey(pkg,r); setup.shift(); }
+  check(setup[0]===2 && setup[1]===3 &&
+    slots(r).join() === '0,1,2,3,4', 'expedition links');
+  r.take(4);
+  const links = Array.from({length:4},()=>pkg.ref(r.i32()));
+  check(links.every(x=>x?.type === 'PXDiggingSiteDilemmaType'), 'dilemma references');
+  const cost = slots(r), maps = {};
+  check(['1','1,2','1,2,3'].includes(cost.join()) && slots(r).join() === '0', 'expedition time');
+  const ticks = r.i32();
+  for (const slot of cost.slice(1)) {
+    const map = resourceMap(pkg,r.b,r.p);
+    check(map, 'expedition resource map');
+    maps[slot] = map.values;
+    r.p = map.end;
+  }
+  return {site:site.name,key,links:links.map(x=>x.name),ticks,weeks:ticks/1680,maps};
+}
+
+// Leave an action intact if its native parameters use another layout.
+function choiceList(pkg,obj,r) {
+  const actions = actionList(pkg,obj,r);
+  const targets = {PXSetUnlockAction:'PXUnlockType',PXSpawnOutpostAction:'PXOutpostType',
+    PXSpawnDilemmaAction:'PXDilemmaType',PXSetStatusAction:'PXStatusType',
+    PXStartScenarioScriptAction:'BlueprintGeneratedClass',PXScenarioScriptTagAction:'BlueprintGeneratedClass',
+    PXChangeCommunityAction:'PXCommunityType',PXStartCutsceneGameplayAction:'PXPlayerContext'};
+  for (const a of actions) {
+    if (a.type==='PXPredefinedGameplayAction' && a.reference) {
+      // actionList validated the single imported reference. Join on its
+      // package path, since an asset name alone need not be unique.
+      const effect = pkg.ref(pkg.body(pkg.ref(a.idx)).readInt32LE(6));
+      a.referencePath = gamePath(pkg.ref(effect.outer)?.name);
+    }
+    if (a.reference || !targets[a.type]) continue;
+    const b = pkg.body(pkg.ref(a.idx)), inner = new Reader(b,4);
+    try {
+      const fields = header(inner), layout = fields.filter(f=>!f.zero).map(f=>f.index).join();
+      if (!layout.startsWith('0')) continue;
+      const id = inner.i32(), ref = pkg.ref(id);
+      if (id>=0 || ref?.type!==targets[a.type]) continue;
+      const data = {reference:ref.name};
+      if (a.type==='PXScenarioScriptTagAction' && layout==='0,1' && slots(inner).join()==='0')
+        data.tag = pkg.name(inner.i32(),inner.i32());
+      if (a.type==='PXChangeCommunityAction' && ['0,2','0,1,2'].includes(layout)) {
+        if (layout==='0,1,2') data.mode = inner.byte();
+        data.amount = inner.i32();
+      }
+      if (fields.some(f=>f.zero)) data.zeroMasked = fields.filter(f=>f.zero).map(f=>f.index);
+      if (inner.p===b.length-4) Object.assign(a,data);
+    } catch { /* Keep the validated object reference. */ }
+  }
+  return actions;
+}
+
+function predefinedActions(pkg,obj,b) {
+  const r = new Reader(b,4), layout = slots(r).join(), at = r.p;
+  check(layout==='0,2' || layout==='2', 'predefined layout');
+  const omitted = layout==='2';
+  const actions = omitted ? [] : choiceList(pkg,obj,r);
+  check(r.p===b.length-136 && r.i32()===128, 'predefined end');
+  return [at,'predefined-actions',{actions,omitted}];
+}
+
+// The three arrays have no serialized role names. Preserve their boundaries
+// and order, including empty ones. Don't accept a partially traversed map.
+function digRewards(pkg,obj,b) {
+  const r = new Reader(b,4), keys = new Set();
+  check(slots(r)[0] === 0 && !r.i32(), 'reward map');
+  const count = r.u32();
+  check(count <= b.length / 24, 'reward count');
+  return Array.from({length:count},()=>{
+    const at = r.p, key = rewardKey(pkg,r);
+    check(!keys.has(key) && slots(r).join() === '0,1,2', 'reward groups');
+    keys.add(key);
+    const groups = Array.from({length:3},()=>choiceList(pkg,obj,r));
+    return [at,'digging-reward',{key,groups}];
+  });
+}
+
+function optionText(r) {
+  r.take(4);
+  const history = r.byte();
+  if (history === 255) { if (r.i32()) r.string(); return null; }
+  check(history === 0, 'option text');
+  r.string();
+  const key = r.string();
+  r.string();
+  return key;
+}
+
+function requirementList(pkg,obj,r) {
+  const n = r.u32();
+  check(n <= (r.b.length-r.p)/4, 'requirement count');
+  return Array.from({length:n},()=>{
+    const idx = r.i32(), ref = pkg.ref(idx);
+    check(idx>0 && ref && pkg.ref(ref.outer)===obj && ref.type.endsWith('Requirement'), 'option requirement');
+    return {idx,type:ref.type};
+  });
+}
+
+function additionalChoice(pkg,obj,b,at) {
+  const r = new Reader(b,4), list = slots(r);
+  check(r.p===at && /^0,1,(2,)?4,5,(6,)?9,11$/.test(list.join()), 'additional choice');
+  for (const i of list) if (i<3) optionText(r);
+  const actions = choiceList(pkg,obj,r);
+  const requirements = [requirementList(pkg,obj,r),list.includes(6) ? requirementList(pkg,obj,r) : []];
+  r.string();
+  check(r.p===b.length-136 && r.i32()===128, 'additional choice end');
+  return {slot:0,actions,requirements};
+}
+
+function optionActions(pkg,obj,r,slot,message) {
+  const list = slots(r);
+  check(message ? list.join()==='0,1,2,3,4,5,7,8,9,10,11' :
+    /^0,1,2,(3,)?(4,)?6,(7,)?8,9,10,11,12,13$/.test(list.join()), 'option layout');
+  for (let i=0; i<(message ? 5 : 3); i++) optionText(r);
+  let actions;
+  if (message) {
+    r.take(16);
+    check(!r.u32(), 'message prefix');
+  } else {
+    for (const i of [3,4]) if (list.includes(i)) r.byte();
+    actions = choiceList(pkg,obj,r);
+    if (list.includes(7)) r.byte();
+  }
+  const requirements = Array.from({length:2},()=>requirementList(pkg,obj,r));
+  if (message) {
+    check(!r.u32(), 'message suffix');
+    actions = choiceList(pkg,obj,r);
+  }
+  const trailer = r.u32();
+  check([0x027f1580,0x027d1580].includes(trailer), 'option trailer');
+  if (message) {
+    if (trailer===0x027d1580) r.i32();
+    check(!r.u32() && r.byte()===1, 'message option end');
+  }
+  for (const a of actions) if (a.type==='PXStartDiggingSiteExpeditionActionEffect') a.start = digStart(pkg,a.idx);
+  return {slot,actions,requirements};
+}
+
+// Fields following the entire options array belong to the message. Their
+// trigger timing and the role of the separate text group are not serialized.
+function messageContext(pkg,obj,r) {
+  const base = obj.type.endsWith('Lens') ? 8 : 7;
+  const list = slots(new Reader(r.b,4)).filter(i=>i>=base).map(i=>i-base);
+  check(list[0]===0 && list.at(-1)===12, 'message layout');
+  const context = {actions:[],requirements:[]};
+  for (const field of list.slice(1,-1)) {
+    if (field===1) context.actions = choiceList(pkg,obj,r);
+    else if (field===3) {
+      const fields = slots(r);
+      check(['0,3,4,10','0,3,4','0,10'].includes(fields.join()), 'message text group');
+      const keys = fields.filter(i=>i!==10).map(()=>optionText(r));
+      context.alternate = {keys,actions:fields.includes(10) ? choiceList(pkg,obj,r) : []};
+    } else if (field===5) {
+      check(slots(r).join()==='0', 'message time');
+      const ticks = r.i32();
+      context.duration = {ticks,weeks:ticks/1680};
+    } else if (field===6) context.requirements = requirementList(pkg,obj,r);
+    else if ([7,8,9].includes(field)) r.take(20);
+    else if (field===10) r.byte();
+    else throw Error('unknown message field');
+  }
+  check(r.p===r.b.length-136 && r.i32()===128, 'message end');
+  return context;
+}
+
 export function* facts(pkg, obj, b) {
+  yield* unlocks(pkg,obj,b);
+  yield* council(pkg,obj,b);
+  yield* factions(pkg,obj,b);
   const {type} = obj;
+  if (['CurveFloat','DataTable','PXHeatLevelConversionTable','PXDynamicModifierType'].includes(type))
+    yield* tableFacts(pkg,obj,b);
+  if (type === 'PXPredefinedGameplayActionEffect') {
+    try { yield predefinedActions(pkg,obj,b); } catch { /* Unknown action table. */ }
+  }
+  const layout = economy(pkg,obj,b);
+  if (layout) yield [layout.at,layout.kind,layout.value];
+  yield* conditions(pkg,obj,b,resourceMap);
+  yield* weather(pkg,obj,b);
+  yield* scenarios(pkg,obj,b);
+  yield* frostland(pkg,obj,b,resourceMap);
+  yield* population(pkg,obj,b,resourceMap);
+  yield* proximity(pkg,obj,b,choiceList);
+  yield* triggers(pkg,obj,b,resourceMap);
+  if (type === 'PXDiggingSitesConfig') {
+    try { yield* digRewards(pkg,obj,b); } catch { /* Unrecognized native map. */ }
+  }
+  if (/DilemmaType$|Lens$|Chorister$|Ghost$|^PXAdditionalChoiceType$/.test(type)) {
+    const options = choices(b,type);
+    for (const [slot,{at,kind}] of options.entries()) {
+      const r = new Reader(b,at), message = kind==='message-array';
+      try {
+        const data = kind==='additional-choice' ? additionalChoice(pkg,obj,b,at) : optionActions(pkg,obj,r,slot,message);
+        yield [at,'choice-actions',data];
+        if (message && slot===options.length-1) yield [r.p,'message-context',messageContext(pkg,obj,r)];
+      }
+      catch { /* Keep the independently indexed option text. */ }
+    }
+  }
   if (type.startsWith('PX') && /Requirement$|Modifier(Effect|EffectTemplateHolder|Target)?$/.test(type) && b.length >= 10)
     yield* native(pkg,obj,b);
   if (type === 'PXResearchTopic') {
@@ -124,11 +384,12 @@ export function* facts(pkg, obj, b) {
       if (!map || map.end + 4 > b.length) continue;
       const ticks = b.readInt32LE(at + 6), change = b.readInt32LE(map.end);
       if (ticks <= 0 || change >= 0 || change < -100000) continue;
-      yield [at, 'construction-layout', {weeks:ticks / 1680, workforce:-change, resources:map.values}];
+      yield [at, 'construction-layout', {role:constructionRole(layout,at),weeks:ticks / 1680, workforce:-change, resources:map.values}];
     }
   }
   if (/^PX(CityInitialSetup|DistrictType|BuildingType|OutpostType|Ability|ResearchTopic|GameplayAction|EconomyModifierEffect|NeedModifierEffect)$/.test(type)) {
     for (let at = 4; at + 16 <= b.length; ++at) {
+      if (layout && at < layout.end && !layout.integerMaps.has(at)) continue;
       const map = resourceMap(pkg, b, at);
       if (!map) continue;
       yield [at, type === 'PXCityInitialSetup' ? 'initial-resources' : 'resource-map', map.values];
@@ -143,15 +404,6 @@ export function* facts(pkg, obj, b) {
   if (type.endsWith('Requirement') || type.includes('ModifierTarget')) {
     for (const match of b.toString('latin1').matchAll(/ *(?:ANY|ALL|NONE)\( [ -~]+?\)\0/g))
       yield [match.index, 'tag-expression', match[0].trimStart().slice(0, -1)];
-  }
-  // A package may contain unselected branches. These are serialized effects,
-  // not a prediction of the result when playing.
-  if (type === 'PXStatisticRateModifierEffect' && [18,21].includes(b.length)) {
-    const ref = pkg.ref(b.readInt32LE(b.length === 18 ? 6 : 8));
-    const at = b.length === 18 ? 10 : b.length - 9;
-    const amount = b.readFloatLE(at);
-    if (ref?.type === 'PXStatistic' && Number.isFinite(amount))
-      yield [at, 'scalar-effect', {target:ref?.name, amount}];
   }
 }
 

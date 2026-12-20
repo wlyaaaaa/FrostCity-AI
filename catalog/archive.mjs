@@ -102,7 +102,7 @@ export class Archive {
   close() { for (const fd of this.handles.values()) closeSync(fd); this.handles.clear(); }
   read(path) {
     const entry = this.files.get(path);
-    check(entry && !entry.encrypted && /\.(uasset|uexp|locres)$/i.test(path), 'unavailable ' + path);
+    check(entry && !entry.encrypted && /\.(uasset|umap|uexp|locres)$/i.test(path), 'unavailable ' + path);
     check(entry.length <= 64 * 1024 * 1024, 'too large to index');
     const output = Buffer.allocUnsafe(entry.length);
     let offset = 0;

@@ -4,14 +4,16 @@ import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { checkDestination } from './unpack.mjs';
 import { Archive, check } from './archive.mjs';
-import { choices, companion, content, dictionary, gamePath, literalKeys, mentions, packageData, short } from './package.mjs';
-import { decode, resolver } from './properties.mjs';
+import { choices, companion, content, dictionary, literalKeys, mentions, packageData, short } from './package.mjs';
+import { packageLinks, primary, selected } from './selection.mjs';
+import { decode, resolver, stateRecords } from './properties.mjs';
 import { facts, observations } from './evidence.mjs';
+import { mapRules } from './map-rules.mjs';
 
 function schema(db) {
   const columns = {
     files:'path TEXT PRIMARY KEY,pack,codec,encrypted,length,packed,pos',
-    assets:'id INTEGER PRIMARY KEY,path TEXT UNIQUE,asset,type,base',
+    assets:'id INTEGER PRIMARY KEY,path TEXT UNIQUE,asset,type,base,body INTEGER',
     names:'asset_id,idx,name',
     objects:'asset_id,idx,owner,type,name,pos,length',
     links:'asset_id,target,kind',
@@ -64,11 +66,18 @@ function views(db) {
              CASE WHEN s.id IS NULL THEN v.value ELSE xv.value END value,a.path,
              s.path template_path,x.idx template_idx,CASE WHEN s.id IS NULL THEN v.at ELSE xv.at END at,
              CASE WHEN p.type LIKE '%WithRequirements' THEN p.idx
-                  WHEN q.type='PXDifficultyLevelItemsWithRequirements' THEN q.idx END requirement_container
+                  WHEN q.type='PXDifficultyLevelItemsWithRequirements' THEN q.idx END requirement_container,
+             CASE WHEN v.kind='effect-template' THEN v.at END holder_at,
+             CASE WHEN v.kind='effect-template' THEN json_extract(v.value,'$.attribute') END holder_attribute,
+             CASE WHEN v.kind='effect-template' THEN json_extract(v.value,'$.key') END holder_key,
+             CASE WHEN v.kind='effect-template' THEN json_extract(v.value,'$.code') END holder_code
       FROM objects m JOIN assets a ON +a.id=m.asset_id
       LEFT JOIN objects p ON p.asset_id=m.asset_id AND p.idx=m.owner
       LEFT JOIN objects q ON q.asset_id=p.asset_id AND q.idx=p.owner
-      JOIN objects t ON t.asset_id=m.asset_id AND t.owner=m.idx AND t.type LIKE '%ModifierTarget'
+      -- Some predefined modifiers carry effects without a local target.
+      LEFT JOIN objects t ON t.asset_id=m.asset_id AND t.owner=m.idx
+        AND (t.type LIKE '%ModifierTarget' OR t.type IN ('PXAbilityInOngoingActionDistrictTarget',
+                                                       'PXCommunitiesWithRelationToContextPolicy'))
       JOIN objects e ON e.asset_id=m.asset_id AND e.owner=m.idx
         AND (e.type LIKE '%ModifierEffect' OR e.type='PXModifierEffectTemplateHolder')
       LEFT JOIN evidence v ON v.asset_id=m.asset_id AND v.idx=e.idx
@@ -98,33 +107,23 @@ function languages(archive, write, locale) {
   }
 }
 
-function selected(path) {
-  return path.startsWith(content) && path.endsWith('.uasset') &&
-    (/\/(DA|DT|PDA|WBP|WBT|BP|BPDA|IA|IMC|BPFL)_/i.test(path) || path.includes('/Configs/'));
-}
-
-function scan(archive, write, path, ids, declarations) {
-  const id = ids.get(path), asset = short(path), m = packageData(archive, path);
-  const main = m.exports.find(e => e.name === asset || e.name === asset + '_C') ??
-               m.exports.find(e => e.name.toLowerCase() === asset.toLowerCase());
-  write.assets(id,path,asset,main?.type ?? null,m.ref(main?.parent)?.name ?? null);
+function scan(archive, write, path, id, declarations, links) {
+  const asset = short(path), m = packageData(archive, path);
+  const main = primary(m.exports,path,asset);
+  const body = selected(path,main?.type);
+  write.assets(id,path,asset,main?.type ?? null,m.ref(main?.parent)?.name ?? null,Number(body));
   if (!main) write.notes(id,null,'main','no primary export');
-  const imports = new Set();
+  links.collect(id,m);
   for (const [i,e] of m.imports.entries()) {
-    if (e.type === 'Package') imports.add(e.name);
     write.objects(id,-1-i,e.outer,e.type,e.name,null,null);
   }
-  for (const [i,name] of m.names.entries()) {
-    write.names(id,i,name);
-    const target = ids.get(gamePath(name));
-    if (target && target !== id) write.links(id,target,imports.has(name) ? 'import' : 'name');
-  }
+  for (const [i,name] of m.names.entries()) write.names(id,i,name);
   const hasBytes = archive.files.has(companion(path));
   if (!hasBytes) write.notes(id,null,'companion','missing uexp');
   for (const [i,e] of m.exports.entries()) {
     const idx = i + 1;
     write.objects(id,idx,e.outer,e.type,e.name,e.offset,e.size);
-    if (!hasBytes || e.size <= 0) continue;
+    if (!body || !hasBytes || e.size <= 0) continue;
     const b = m.body(e);
     for (const t of mentions(b)) write.texts(id,idx,t.at,t.key);
     if (e.type === 'Function') for (const t of literalKeys(b)) write.texts(id,idx,t.at,t.key);
@@ -132,6 +131,12 @@ function scan(archive, write, path, ids, declarations) {
       for (const [slot,t] of choices(b,e.type).entries()) write.slots(id,idx,t.at,slot,t.key,t.kind);
     }
     for (const [at,kind,value] of facts(m,e,b)) write.evidence(id,idx,at,kind,JSON.stringify(value));
+    if (e.type === 'PXStateGroup' || e.type === 'PXSetStateByEntryAction') {
+      let entries;
+      try { entries = stateRecords(m,e,b); }
+      catch (error) { write.notes(id,idx,'layout',error.message); continue; }
+      for (const [at,kind,value] of entries) write.evidence(id,idx,at,kind,JSON.stringify(value));
+    }
     if (e.type === 'Function' && /\/(ScenarioScripts|Quests|StoryArcs|GameplayActions|FactionEmergence|UiWidgets|DeathMeter)\//.test(path)) {
       for (const [at,kind,value] of observations(m,b)) write.evidence(id,idx,at,kind,JSON.stringify(value));
     }
@@ -146,6 +151,7 @@ function scan(archive, write, path, ids, declarations) {
       }
       catch (error) { write.notes(id,idx,'layout',error.message); continue; }
       for (const f of result.rows) write.properties(id,idx,f.at,f.index,f.key,f.type,f.value);
+      for (const [at,kind,value] of result.clues) write.evidence(id,idx,at,kind,JSON.stringify(value));
       if (result.stop) write.notes(id,idx,'partial',result.stop);
     }
   }
@@ -160,22 +166,25 @@ export function build(folder, output, locale) {
     db = new DatabaseSync(output);
     db.exec('PRAGMA cache_size=-32768; BEGIN');
     const write = schema(db);
-    const ids = new Map();
+    const paths = [], links = packageLinks();
     for (const f of archive.files.values()) {
       write.files(f.path,f.pack,f.codec,f.encrypted,f.length,f.packed,f.pos);
-      if (!f.encrypted && selected(f.path)) ids.set(f.path, ids.size + 1);
+      if (!f.encrypted && /\.(uasset|umap)$/.test(f.path)) paths.push(f.path);
     }
     languages(archive, write, locale);
     const declarations = resolver(archive);
-    for (const [path,id] of ids) {
-      try { scan(archive,write,path,ids,declarations); }
+    for (const [i,path] of paths.entries()) {
+      const id = i + 1;
+      try { scan(archive,write,path,id,declarations,links); }
       catch (e) {
         if (e.code === 'ERR_SQLITE_ERROR') throw e;
         write.notes(id,null,'package',path + ' / ' + e.message);
       }
-      if (id % 5000 === 0) console.error('Read', id, 'of', ids.size);
+      if (id % 5000 === 0) console.error('Read', id, 'of', paths.length);
     }
+    links.save(write.links);
     views(db);
+    mapRules(archive,db,write);
     db.exec('ANALYZE; COMMIT');
   } finally {
     db?.close();

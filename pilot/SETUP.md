@@ -130,6 +130,8 @@ Require `runtime: returned` and `saveState: original`. Check the restored slots 
 
 ## Interrupted or failed run
 
+**If the desktop session ended and the game closed**, check the game processes and service status. Note the last observed game time, the latest verified save time and any unresolved actions. Stop the old service and restore from the original run folder as described above. Once you see `returned` and `original`, check that sync is still off. Use a fresh run folder and `--load` with the latest verified copy from this run. Check the clock and city before issuing orders. Report the lost interval separately.
+
 Recover the **same** `PILOT_HOME` from your notes or the matching vault receipt. Keep the game closed and sync off during file recovery.
 
 ```powershell

@@ -2,13 +2,22 @@
 /** Reuse each SQLite layer until its own source inputs change. */
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { handbook } from './guides.mjs';
 
 const usage = 'node refresh.mjs PAK_FOLDER LOCAL_CACHE_FOLDER [LANGUAGE]';
 const source = name => readFileSync(join(import.meta.dirname,name),'utf8');
 const stamp = inputs => createHash('sha256').update(JSON.stringify(inputs)).digest('hex').slice(0,20);
+
+// Keep decoders and their helpers beside build.mjs. Standalone commands
+// start with a shebang. Handbook indexing and optional export are separate.
+function decoderSources() {
+  return readdirSync(import.meta.dirname)
+    .filter(name=>name.endsWith('.mjs') && name!=='guides.mjs' && name!=='unpack.mjs')
+    .sort().map(name=>[name,source(name)])
+    .filter(([,code])=>!code.startsWith('#!'));
+}
 
 async function refresh([folder,home,locale='zh-CN',...more]) {
   if (!folder || folder==='--help') return console.log(usage);
@@ -45,8 +54,7 @@ async function refresh([folder,home,locale='zh-CN',...more]) {
     }
     return file;
   }
-  const rawKey = stamp([locale,packs,...['archive.mjs','build.mjs','package.mjs','properties.mjs',
-    'evidence.mjs','package-lock.json'].map(source)]);
+  const rawKey = stamp([locale,packs,decoderSources(),source('package-lock.json')]);
   const db = ensure('catalog',rawKey,temp=>build(folder,temp,locale));
   const docs = handbook();
   const factsKey = stamp([rawKey,source('facts.mjs'),source('guides.mjs'),docs]);

@@ -8,6 +8,7 @@ Pilot lets a local AI observe Frostpunk 2 and submit specific player actions. Yo
 |---|---|
 | Find an operation before launching anything | `py -3 -B cli.py ops`, then `py -3 -B cli.py ops research` or `py -3 -B cli.py ops read` |
 | Create a city or take over a copy | [Connect](#prepare-one-run), then [open](#new-city) or [load](#play-a-copy) |
+| Play the week 151 relay through week 201 | [Advance, save and hand over](#week-151-to-week-201) |
 | Read the board, handle an event, issue a short plan | [Orders and alerts](#orders-and-alerts-in-one-call) · [City readings](#reading-the-city) · [While paused](#a-short-batch-while-paused) |
 | Interrupt the AI or resolve a timeout | [Stop and reconcile](#interruptions-records-and-shutdown) |
 
@@ -22,12 +23,18 @@ Use PowerShell in the `pilot` folder. Examples use PowerShell 7.3+ with default 
 py -3 -B cli.py serve
 ```
 
-3. From another shell, connect to the same run. Menu mode waits without polling the city. The local service can be ready while the game is still loading. Wait for “Press any key to continue” or the main menu before the first in-game read. If `vmouse` returns `Bridge timeout`, check the job result and any late receipt before retrying.
+3. From another shell, connect to the same run. The service can be ready while the game is loading. The first menu probe can wait up to 105 seconds. Substitute the returned `job` for `ID` and check the same job while `pending:true`.
 
 ```powershell
 py -3 -B cli.py status --short
+py -3 -B cli.py run '{"op":"ui","labels":true}' --wait 0
+py -3 -B cli.py result ID
+```
+
+Once you see “Press any key to continue” or the main menu, confirm the player is hands off and enable the virtual pointer. A plain `vmouse` sent first also probes the menu. If that probe takes 8 seconds or longer, activation is canceled. On `Bridge timeout`, check [job results and late receipts](#interruptions-records-and-shutdown).
+
+```powershell
 py -3 -B cli.py run '{"op":"read","name":"vmouse"}'
-py -3 -B cli.py run '{"op":"ui","labels":true}'
 ```
 
 Inspect `done[0].result`. The legacy `vmouse` read activates the virtual pointer inside the game. It reports `state:"on"`, viewport pixels and `window` (`foreground` or `background`). Supplying `x,y` moves that pointer. After switching away, check `window:"background"` and confirm ordinary desktop movement remains free before continuing. No foreground activation, desktop pointer movement or global keys are required. If the window is minimized, controls stall or the physical cursor moves, stop input and inspect the setup. Avoid simultaneous human input in the game.
@@ -103,7 +110,26 @@ py -3 -B cli.py run '{"op":"load_copy","path":"<button path>","guard":"<current 
 
 ### Already in a city
 
-On a stable city HUD, after the introduction and fades, use the existing menu service to run `{"op":"attach"}`. If reconnecting without a running service, `py -3 -B cli.py serve --city` starts directly in city mode. This requires the matching deployment already in this game process. Check the current city, week, population, tasks and clock against the expected copy. If they differ, stop. A save created under manual pause can require a separate handoff. Before handing over for a manual save, level change or exit, [release the pointer while the service is running](#manual-save-takeover-or-exit). If the world disappears at an ending, `city-detached` returns the service to menu mode. The snapshot then describes the past.
+Check `service.mode` with `py -3 -B cli.py status --short`. In `city` mode, read the city directly. In `loading` or `menu`, wait for the load job to finish, the introduction and fades to clear and the week to appear on the stable city HUD. Then run `py -3 -B cli.py run '{"op":"attach"}'` once.
+
+If reconnecting without a running service, `py -3 -B cli.py serve --city` starts directly in city mode. This requires the matching deployment already in this game process. Check the current city, week, population, tasks and clock against the expected copy. If they differ, stop. Before handing over for a manual save, level change or exit, [release the pointer while the service is running](#manual-save-takeover-or-exit). If the world disappears at an ending, `city-detached` returns the service to menu mode. The snapshot then describes the past.
+
+## Week 151 to week 201
+
+1. [Isolate the saves](SETUP.md), [connect](#prepare-one-run), [load the copy](#play-a-copy) and [attach](#already-in-a-city). Inspect the [clock and prompts](#orders-and-alerts-in-one-call) and [city resources](#reading-the-city). Resolve the front prompt, make your own decisions and verify their effects.
+2. This exercise uses the displayed week. Aim for week 161 first. [Save to a new slot](#saving-under-ai-control) at weeks 161, 171, 181 and 191. Request a pause as soon as week 201 begins and save the final state. If you lose office early, report the actual week, the reason shown and your last save.
+3. Set `at` to the next **absolute week**, including any fraction. `goal` only affects the time budget. To play 50 full weeks from a particular instant, add 84,000 to the starting `clock.ticks` and divide by 1,680 for `at`. Starting at 151.5 gives 201.5.
+
+Use this example when you have control, `UserPaused` is the only pause reason, orders are allowed and the HUD is clear. If already running, omit `"plan":[{"op":"play"}],`. Choose a future target.
+
+```powershell
+'{"plan":[{"op":"play"}],"at":161,"seconds":60,"severity":"act","hold":true}' | py -3 -B .\pace.py $env:PILOT_HOME
+```
+
+- Alerts, prompts or a timeout can end a wait early. Inspect the clock and pause reasons after each wait. Address the current situation and keep the same target if still short. Report the actual stopped and saved weeks and ticks, including any overshoot. After each intermediate save, leave the menu and recheck the clock before continuing.
+- To [hand over](REVIEW.md), leave the service running and include the next target and verified saves. At the end, [quit](#quit-in-the-background) and [restore](SETUP.md).
+
+Closing an event can restart the clock immediately. End `plan` with a single-click modal `choose` and set `at` and `hold:true`. The game starts watching the target in the click frame, even while Pilot checks the transition. Look for `receipt.weekStart` in the choice result. A long press, expected follow-up text or an intervening condition still requires separate steps. If you see `checkTimedPause:true`, check the clock and prompts before any new input. Both clicks may already have taken effect. Slow down well before the target as a pause can still land late.
 
 ## One command, multiple steps
 
@@ -154,15 +180,20 @@ To watch a running city until a fractional week and then request a pause, substi
 '{"at":120.25,"seconds":55,"severity":"act","hold":true}' | py -3 -B .\pace.py $env:PILOT_HOME
 ```
 
-`at` appends a final `watch` to any plan. A signal or timeout can end it early. With `hold:true`, keep the client open. After that watch succeeds or stops, the client checks the clock and requests a separate pause if time is running. If a read timed out, it first waits up to `timeout` seconds (default 120) for the service to collect the late receipt. The service can stay online while the game is unresponsive. Game time may keep advancing for tens of seconds and overshoot the target.
+With `at` and `hold:true` the game checks the clock and tries to press Pause once if still running at the target, on a qualifying signal or after `seconds`. Keep the service and client running. From a manual pause, end `plan` with a plain `{"op":"play"}` as in the [relay example](#week-151-to-week-201). Pilot combines it with the timed pause. That step appears as `pause` in `done`.
 
-Compare `watchPassed`, `reachedNow` and `clock.paused`. A failed watch stays failed even if a later pause succeeds. Earlier failures, pending jobs or missing receipts can prevent the pause. Without a fresh clock, treat the pause as unconfirmed and inspect `status` and the job results before any more input. For an action that must wait for a condition, put a native `watch` before the action in the plan.
+- `stopReason:"target"` sets `watchPassed:true`. Other reasons are `signal`, `timeout` and `paused` (the clock was already stopped). Even on `ok:false`, the clock may have stopped or passed the target. If the final clock is missing, [reconcile receipts](#interruptions-records-and-shutdown) first.
+- `heartbeat` means the game lost the service heartbeat and canceled the timed order. A service still online will try one ordinary pause if time is running. Even if that succeeds, pace reports `ok:false`. If the service exited, time may keep running. Check the clock first.
+- `reachedNow` checks the target on readback. `stoppedTicks` records the first confirmed pause. Compare it with `targetTicks` for the actual difference. `inTargetWeek` checks only the week. Timed success requires a pause press in this order, reaching the target within its week and a final clock still paused at the same tick with `UserPaused` in `clock.reasons`. Leave time before critical deadlines.
+- Without `hold`, `at` appends a `watch` only. For a conditional action, put a native `watch` before it. Timed pauses default to `urgent` severity.
 
-**Set the pause target before a critical construction deadline to leave time to start the job.** In one 1.7.1 (700526) trial on a copy of the Opus week 151 save, we started waiting at tick 254,310 and targeted 254,730. Both `watchPassed` and `reachedNow` were true. A fresh `clock` reading showed `UserPaused` in `reasons` at tick 254,870, a delay of 140 ticks or 14 in-game hours. The delay can vary. Always recheck the actual stop time.
+Alternatively use `py -3 -B cli.py run '{"op":"pause","targetTicks":270480,"seconds":60,"severity":"act","play":true}' --wait 0` and check `result ID`. This is the same week 161 order from manual pause. Use only one entry point. A timed pause must end the plan. Omit `play` when already running. Check the last step’s `result.reason` and `result.clock`. A completed job can still indicate a signal or timeout.
 
 For a timed session, `goal` defaults to week 500 and `hours` to 5. `leftSec` and `secPerWeek` describe the remaining budget. Pilot looks for the opening plan before the first recorded city arrival or clock reading, including after long menu setup. Pass the original Unix timestamp in seconds as `start` when changing run folders. Use `excluded` for the cumulative seconds to subtract. Adding `limitHours` uses the Start press followed by loading in the same job unless you supply `start`. Pass the returned `crossing` back on successive reads to bound when the clock reached the goal.
 
 ## Reading the city
+
+The short status and handoff snapshots include `limits` and `coverageBasis` in resource rows. Account for storage limits when projecting how much you can save before construction. If the settlement period is missing, identify any estimate based on a sample.
 
 After a route, district, power, council or research order, `pace.py` requests the affected groups with its final clock. This includes a stopped step that might already have sent input. For example, after an interrupted vote, inspect the new council phase and the actual policy before sending another vote. Check the latest local timestamps in `refresh.observed` and errors in `refresh.errors`. Delayed effects such as construction or a law taking effect still need a later check.
 
@@ -215,7 +246,11 @@ Use the following independent steps with current district indices. When manually
 
 Both district toggles stop without pressing if the requested state already matches or the current state is unknown. Check the switch, deactivation reasons and output. For a mast or pillar upgrade, use `{"op":"upgrade_grid","i":9,"ability":"<visible ability ID>"}`. A result of `started:true` confirms a construction start. Recheck the completed upgrade and capacity in `energy`.
 
-Check `district`, the ability button's tooltip and the visible effects before activation. Emergency shifts can increase output, reduce trust and cause deaths and injuries. Pilot has no measured probability or interval. For staffing check slider value, range, step and deactivation reasons. A matching staffing level or active product returns `unchanged:true`. After a timeout verify the actual slider or product in the same district.
+Check `district` and the button tooltip before using an ability. Emergency shifts can increase output, reduce trust and cause deaths and injuries. Omit `active` to start them. For a standard district ability button, Pilot presses, releases and clicks once. It then checks `active` on the same ability in the same district. If the button is checked but the ability is still idle, do not click again. Inspect `unresolved.ability`, any prompts and the district's output.
+
+With that panel open, run `{"op":"read","name":"abilities","buttons":true}`. Compare `buttonChecked` with `active` and `phaseName`. For an inactive ability, `unlockFailures` and `costFailures` can show the game's requirements and costs that were not met. Missing fields mean unknown. Empty lists do not prove activation.
+
+For staffing check slider value, range, step and deactivation reasons. A matching staffing level or active product returns `unchanged:true`. After a timeout verify the actual slider or product in the same district.
 
 ## Construction and routes
 
@@ -272,6 +307,8 @@ Compare `sameNetwork`, the actual subgrid's `TotalChargeSupply`, `GeneratorDeman
 
 ## Council, factions and long presses
 
+**Who supports this policy?** When the negotiation list is open, record each group's name, seats, stance and willingness to negotiate from `panel.council.vote.negotiations`. Save the `for`, `undecided`, `against` and `required` counts before and after bargaining. Willingness to talk does not guarantee a vote. To check actual votes by group, keep a save before the vote and another as soon as possible afterwards, before delegates change. [Compare the copies](REVIEW.md) and pass the promises and deadlines on to the next player.
+
 Read `politics` for the council phase, agenda, community positions and outstanding promises. Match each promise's `community`, `weeksLeft` and `objectives[].name` before agreeing to terms on the same law. The name comes from the promise widget's objective description. Check the HUD if absent. A community's seats and its support for a proposal are separate readings.
 
 The `politics` operation normally includes `laws` even if only the council HUD button is showing. Use `laws:true` with ideas, or `laws:false` for a smaller read. Compare `active`, `options`, unlock status and current agenda. For a free agenda, use `{"op":"council_card","policy":"current policy ID","category":"visible category caption"}` to open that law and inspect an alternative. Omit `category` if its card is already shown. Review `proposal.candidate`, labels, panel text and vote forecast before proposing separately. Check `panel.council.page` and current terms before negotiations. An unavailable control or existing agenda needs inspection.
@@ -285,6 +322,7 @@ Read `council.phaseName`, `active`, `hasVoted` and `forced` before interpreting 
 - For `research_start`, pass the exact `community` and `outcome`. Supply `topic` unless that pair identifies a single topic. Set `tabs` to the visible tab caption or a map from category IDs to localized captions to open the tree and topic. Omit `tabs` when the correct topic is already open. Inspect `selected` and `started`. Only identical records collapse together. If the topic is missing or locked inspect `{"op":"options","kind":"ideas","detail":true}` in this scenario. For a separate price check open the node via `political_step`, then inspect the visible start button in `politics.panel.research.controls`, its context, economy and current balance. For tab labels request `ui` with `labels:true`. A generic `select` uses raw fields such as `name`, `within` and `caption`. Only political selectors understand `section`. Research going idle can also mean cancellation. Verify the exact outcome's `researched` flag, and distinguish research from building the promised structure.
 - `political_open` and `political_step` accept `ensure:true` when the requested destination is already visible. For a step with `expect` alone this avoids a second press. Use `ready` in seconds to wait for the control to become available and `proposing:true` to check that the chamber is accepting a fresh proposal. For a one-step `community_action`, `browse:true` opens the selected community and looks for the named action across its pages.
 - `council_vote` takes a policy ID as `agenda` and the parent law as `law`. Omit `law` only when the agenda maps to one law. By default the results panel remains open and a winning vote can still report `newlyInForce:false`. Set `finish:true` to capture the results, press the visible continue button and read the active policy after the panel closes. Compare `texts`, `currentPolicy`, promises and the clock. If a wait expires, inspect the panel and law before any further input. Space in the city can change the clock.
+- Once the results appear, the vote has taken place. Do not vote again, even if `hasVoted:false` or a pause interrupted `finish:true`. Read the vote count and outcome. If the panel is still open, press its enabled continue button once, then check the policy in force.
 
 For community actions, compare `communities[].actions[].possible` with any `cooldownEndTicks` and `cooldownWeeks` on the same action. The brief lists initial options. Alerts flag newly possible actions on subsequent readings. Other restrictions can still apply when the cooldown expires.
 
@@ -390,12 +428,30 @@ These times describe Pilot callbacks. Measure frame intervals separately during 
 If a plan stops, inspect `step`, `done`, `changes`, `unresolved` and `pending` in its job result. With `preflight:true`, `step` is the zero-based index of the invalid step and no orders ran. Otherwise `pending` can start with an action that already took effect. A new urgent change, an unexpected pause or a failed postcondition can leave earlier actions in effect. An automatic pause alone cannot start a manual batch. Inspect the active prompt and respond to it directly. After rechecking the world, submit only the remaining intended actions. A failed step alone does not require `resume`. Check `interrupted` in `status` for an actual stop. After a service restart, `result ID` can also show `state:"unstarted"` or `state:"interrupted"`. An interrupted step can already have taken effect.
 
 - `stop` interrupts the current plan without changing speed or closing the game. Pending holds request release on the next available game-thread pass. The threshold may have elapsed or the control may have retired. Check `bridge.log` and inspect the current panel, selection, cost, construction and clock before handing control back.
-- `owner_pause` explicitly requests a conversation pause and stops orders. `repair` requires a reason and impact. Use `resume` with a resolution and the matching kind (`owner`, `repair` or `initial`). A stopped plan needs a fresh handoff starting with `resume`. Use `owner` after an explicit handoff for an ordinary manual pause. A repair report can use the UTC epoch timestamps and game clocks on the `pause` and `resume` entries in `journal.jsonl`.
+- Check `service.state` in `status --short` or a pending `result ID`. `active` means a heartbeat within 8 seconds. `delayed` means a stale heartbeat with the service lock held, `stopped` a released lock and `unknown` an inconclusive check. If `service` is absent, check the run folder and service process. An active service can still be waiting on the game.
+- `inflight.status` can show `awaiting-receipt`, `not-dispatched` (confirmed unsent), `dispatched` (successful receipt) or `check` (inspect the outcome). See `lateReceipt` on `result ID` for a late response. This covers one request. A failed job stays stopped. Verify the screen and the effect before acting.
+- If `pace.py` gives no fresh clock, check `cli.py status --short` and `cli.py result ID` first. Once the service is online, `current` and `inflight` are empty and outstanding actions are reconciled, use `py -3 -B cli.py run '[{"op":"read","name":"time"},{"op":"alerts"}]'`. If you still need to stop a running clock and orders are allowed with a clear HUD, send `{"op":"pause"}` alone and recheck the clock.
+- `owner_pause` requests a conversation pause and stops orders. `repair` requires a reason and impact. For a repair report, see UTC epoch timestamps and game clocks on the `pause` and `resume` entries in `journal.jsonl`.
 - Restarting the service leaves a stop in effect. After review and an explicit handoff, use `{"op":"resume","kind":"owner","resolution":"Control returned","play":false}` as a separate job to clear the stop **without operating the clock**. Use the kind from `status.handoff.kind` or `break.json` for `repair` or `initial`. An ordinary manual stop accepts `owner`. Inspect `blockers`, `ui` and the clock before further input.
 - Omitting `play` on `resume` means `play:true`. This can restart a manually paused clock. In a menu the default can return `canStart` or `next`. With a panel still open it can return `panelPending` and `closePaths` instead. Inspect the current choice, exit an inspected close icon with `leave_panel` and its exact `path`, or discard a preview (`build_cancel`, `trail_discard`, `grid_undo`, `grid_exit`, or `mast_finish` with `confirm:false`). The observed pause reasons and tick must still match. Recheck and resume the clock separately once the panel is gone. Neither mode replays input.
 - On restart, inspect `current.json`, interrupted job files, `inflight.json`, `journal.jsonl` and the game before issuing another plan. An old request is never replayed by the service. A matching late receipt goes into the journal. An outstanding dispatch with no receipt prevents a new request until reconciled. Keep run folders separate across games.
 
 ### Saving under AI control
+
+**Create a new slot and export one copy.** Keep the service in `city` mode with the virtual pointer on. Return to the city HUD, resolve blocking prompts, finish previews and close menus. The only pause reason must be `UserPaused`. If running, send `{"op":"pause"}` alone and check the clock. Wait for outstanding jobs to finish. A `manual` pause works directly. For a stop or an `initial`, `owner` or `repair` record, [reconcile the handoff](#interruptions-records-and-shutdown) first and return control with `play:false`.
+
+Set `$saveCopy` to a **new `.sav` path in an existing external folder**. Use a different filename each time. Keep it outside the game, saves, source tree, run and vault folders. Keep `$env:PILOT_HOME` or specify this run with `--home`.
+
+```powershell
+py -3 -B .\save.py "$saveCopy"
+```
+
+The tool uses the game's Escape binding and attempts a new save with the default name field unchanged. Unopened event icons can stay on screen. The Save button in the game menu determines whether you can proceed. Deal with any blocking dialog first. The tool recognizes Simplified Chinese and English new-save dialogs only. It copies and reads back the new file for you.
+
+- `verified:true` confirms matching files, manual save type, week, ticks, city types and populations. Check `copy`, `saved` and `saved.issues`. `ok:true` also confirms a return to the manually paused city at the same tick. Continue after an intermediate save or [quit separately](#quit-in-the-background) at the end.
+- On `ok:false` check `stage`, `error`, `newFiles` and `copy`. Use `py -3 -B cli.py result ID` if a `job` is available. Saving or copying can succeed before a later check fails. Inspect the current screen and files before acting. Continue only the outstanding steps.
+
+### Save step by step or inspect progress
 
 Keep the virtual pointer **on** for background play. Do not rely on an autosave having occurred. From a clear city screen, inspect `{"op":"bindings","action":"IA_PausePanel"}` and the clock. If the menu is already open, read it directly. If the binding is available, this example requests a manual pause and opens the game menu through the active mapping.
 
@@ -406,13 +462,15 @@ py -3 -B cli.py run '{"op":"ui","labels":true}'
 
 Use the actual binding. Even on timeout or a missing release, check the panel and clock before further input. `WBP_PauseMenuPanel_C` and `UserPaused` can coexist. While `UserPaused` remains, start each input plan with `pause`. For a menu-only pause, omit that step. Do not send desktop keys.
 
+Before selecting a new slot, note the existing `*.sav` files in the `saves` folder listed in `$env:PILOT_HOME\deployment.json` so you can identify the new one.
+
 Inspect the enabled `SaveGameButton`. Click it once with its current path and guard, expecting `{"name":"NewSaveButton"}` if absent before. Recheck the page and use the verified new-slot control. Inspect any confirmation with `alerts` before `choose`. Avoid overwriting existing slots. The menu can also offer `ResumeButton`, `MainMenuButton` and `ExitGameButton`. Verify each label and any warning before acting. Pilot has no quicksave or filename entry command.
 
 For `NewSaveButton`, use `"expect":{"class":"WBP_KBM_SaveGameInputModal_C"}`. The button can remain visible underneath. Check the new-save title, displayed name and Save or Cancel options before choosing.
 
-**Live checks.** For the first takeover, Escape on a separate background desktop opened the menu and Pilot created the new save. In a second run with a new city of 8,000, Pilot opened the menu in the background via `IA_PausePanel` without switching windows. Confirming a blank name created a new manual save. The 1.7.1 save showed a housing district under construction and the deduction of 40 heatstamps and 200 prefabs.
+**Live checks of the individual steps.** For the first takeover, Escape on a separate background desktop opened the menu and Pilot created the new save. In a second run with a new city of 8,000, Pilot opened the menu in the background via `IA_PausePanel` without switching windows. Confirming a blank name created a new manual save. The 1.7.1 save showed a housing district under construction and the deduction of 40 heatstamps and 200 prefabs. Both checks predate `save.py`.
 
-Only new slots were tested. Never target an existing save. A blank name can appear as `NONE`. Verify the new file rather than relying on that label. Compare `*.sav` files before and after in the `saves` folder listed in `$env:PILOT_HOME\deployment.json`. Wait for writing to finish, copy the new file outside the game and run folders, then verify the city and week with `py -3 -B checkpoint.py "$saveCopy"`. When going back, distinguish duplicate `BackButton` controls by their current guards. If a required control is missing or typing is required, hand over to the player. If only an autosave is available, report its actual saved point and any later gap. A closed panel, a lost connection or a service shutdown cannot prove a save or game exit.
+Only new slots were tested. Never target an existing save. A blank name can appear as `NONE`. Wait for writing to finish, copy the new file outside the game and run folders, then verify the city, save type, week and ticks with `py -3 -B checkpoint.py "$saveCopy"`. When going back, distinguish duplicate `BackButton` controls by their current guards. If a required control is missing or typing is required, hand over to the player. If only an autosave is available, report its actual saved point and any later gap. A closed panel, a lost connection or a service shutdown cannot prove a save or game exit.
 
 ### Quit in the background
 
@@ -425,7 +483,7 @@ py -3 -B cli.py run '[{"op":"pause"},{"op":"click","where":{"path":"<exit button
 py -3 -B cli.py run '{"op":"alerts"}'
 ```
 
-Verify the front prompt asks whether to quit the game. Use `choose` with the current prompt and affirmative choice IDs. Begin that plan with `pause` too if `UserPaused` is still present. The game may exit before the receipt arrives. **Do not resend.** Wait for the game process to exit, then close the service and follow [Setup](SETUP.md) to restore the installation and saves.
+Verify the front prompt asks whether to quit the game. Use `choose` with the current prompt and affirmative choice IDs. Begin that plan with `pause` too if `UserPaused` is still present. The game may exit before the receipt arrives. **Do not resend.** Confirm process exit with `Get-Process -Name 'Frostpunk2*' -ErrorAction SilentlyContinue`. Return to the repository root and follow [Setup](SETUP.md) to close the service and restore the installation and saves.
 
 ### Manual save, takeover or exit
 
@@ -448,6 +506,8 @@ py -3 -B cli.py run '{"op":"read","name":"vmouse","off":true}'
 4. The player can now save and verify completion or take over. Before changing levels or exiting, run `py -3 -B cli.py close` and wait for the service to exit. The player then exits the game. Follow [SETUP](SETUP.md) for removal and restoration. Keep reports and copies private.
 
 ## Review a saved session
+
+For a pair of saves, `changes.deathEventLog` groups retained new death records in `byWeek`. Each row gives the number of records (`entries`) and people (`count`). When records exist, the outer `sumCounts` sums the people recorded across the interval. Missing records cannot establish zero deaths.
 
 Run `py -3 -B handoff.py $env:PILOT_HOME` for an offline summary. Add `--save "$saveCopy"` to compare a local copy. Keep the final run folder until you have compared the last recorded changes with the chosen save. Run `py -3 -B checkpoint.py "$saveCopy"` offline for a PC 1.5.0, 1.5.1, 1.7.0 or 1.7.1 save. Give [the reader](checkpoint.py) two copies in play order to compare district and building counts, policies, research and other changes within a campaign. For the same campaign, compare saves from the same version or from 1.7.0 to 1.7.1 in that order. The upgrade returns `versionWarning`. Reverse or other cross-version comparisons are unsupported. The [review guide](REVIEW.md) explains the comparison limits, unresolved actions and how to distinguish the last observation from the state you can load.
 
