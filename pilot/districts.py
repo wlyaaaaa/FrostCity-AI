@@ -692,7 +692,13 @@ def build_confirm(p, cells, design, cost=None):
 
 
 def frost(p, cells, submit=False, cost=None):
-    require(not p.read("player_build_state").get("kind"), "existing placement preview")
+    state = p.read("player_build_state")
+    if submit is True and state.get("kind") == "frost" and state.get("design"):
+        state = _idle(p, state)
+        refs = _cell_refs(p, cells)
+        require(_match(state, refs), "existing frost preview has different cells; use build_cancel first")
+        return build_confirm(p, cells, state["design"], cost)
+    require(not state.get("kind"), "existing placement preview")
     key(p, "IA_AreaExpanderConstructionButton", "X")
     def opened():
         s = p.read("player_build_state")
@@ -719,9 +725,16 @@ def build_menu(p, kind):
     return p.wait(lambda: _cards(p.ui()), label=f"{kind} choices")
 
 
-def build_choice(p, caption, design, path=None):
-    """Choose a visible card by exact localized title, optionally constrained by path."""
+def build_choice(p, caption, design, path=None, category=None):
+    """Choose a visible card by exact localized title, optionally switching category tab first."""
     u = p.ui(reuse=True)
+    if category is not None:
+        tabs = find(u, **{"class": "WBP_ConstructionPanelCategoryButton_C"})
+        tab = _single((n for n in tabs if category in texts(u, n)), f"construction category {category!r}")
+        if tab.get("checkedPX") is not True:
+            _activate(p, tab)
+            u = p.wait(lambda: (v if find(v := p.ui(), path=tab["path"], checkedPX=True) else None),
+                       label=f"construction category {category}")
     choices = find(u, **{"class": "WBP_ConstructionElementButton_C"})
     row = _single((n for n in choices if caption in texts(u, n)
                    and (not path or n.get("path") == path)), "visible construction card")
@@ -810,17 +823,48 @@ def place_building(p, i, design, submit=False):
 def build_cancel(p):
     state = p.read("player_build_state")
     if not state.get("kind"):
+        tool_cls = (state.get("tool") or {}).get("class")
+        if tool_cls == "PXDistrictRebuildingInputTool":
+            exit_act = next((a for a in ("IA_ExitDistrictPaint", "IA_ActorDeselection") if bindings(p, a)), None)
+            if exit_act:
+                key(p, exit_act, "RightMouseButton")
+                return p.wait(lambda: now if ((now := p.read("player_build_state")).get("tool") or {}).get("class") != tool_cls else None,
+                              label="rebuild tool exited")
+        menu_actions = ("IA_ExitDistrictConstruction", "IA_ExitBuildingConstruction",
+                        "IA_ExitOneCellDistrictConstruction", "IA_ExitAreaExpanderConstruction")
+        if find(p.ui(), **{"class": "WBP_ConstructionElementButton_C"}):
+            active = next((a for a in menu_actions if bindings(p, a)), None)
+            if active:
+                key(p, active, "Escape")
+                p.wait(lambda: not find(p.ui(), **{"class": "WBP_ConstructionElementButton_C"}),
+                       label="construction menu closed")
+                return {**p.read("player_build_state"), "closedMenu": active}
         return {**state, "unchanged": True}
     state = _idle(p, state)
     action = {"frost": "IA_ExitAreaExpanderConstruction", "building": "IA_ExitBuildingConstruction",
               "district": "IA_ExitDistrictConstruction"}[state["kind"]]
     if state["kind"] == "district" and bindings(p, "IA_ExitOneCellDistrictConstruction"):
         action = "IA_ExitOneCellDistrictConstruction"
-    key(p, action, "Escape", cancelBuild=state["kind"], **_args(state))
-    def left():
-        now = p.read("player_build_state")
-        return now if not now.get("kind") else None
-    return p.wait(left, label="placement exited")
+    if bindings(p, action):
+        key(p, action, "Escape", cancelBuild=state["kind"], **_args(state))
+        def left():
+            now = p.read("player_build_state")
+            return now if not now.get("kind") else None
+        return p.wait(left, label="placement exited")
+    # District expansion blocks Escape via IA_InputBlocker while leaving RMB paint exit active.
+    require(bindings(p, "IA_ExitDistrictPaint"), f"no active exit mapping for {action} or IA_ExitDistrictPaint")
+    for _ in range(len(state.get("marked") or []) + 2):
+        prev_marks = len(state.get("marked") or [])
+        key(p, "IA_ExitDistrictPaint", "RightMouseButton", cancelBuild=state["kind"], **_args(state))
+        def stepped():
+            now = p.read("player_build_state")
+            if not now.get("kind") or len(now.get("marked") or []) < prev_marks:
+                return now
+        state = p.wait(stepped, label="placement exited or unmarked")
+        if not state.get("kind"):
+            return state
+        state = _idle(p, state)
+    raise Stop(f"placement still active after IA_ExitDistrictPaint: {state}")
 
 
 OPS = {fn.__name__: fn for fn in (

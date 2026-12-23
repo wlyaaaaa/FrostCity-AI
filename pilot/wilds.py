@@ -169,6 +169,26 @@ def _wild_panel(ui, root):
                          for r in rows if r.get("px")]}
 
 
+_STORY_PANELS = {"WBP_BasicStorySitePanel_C", "WBP_DiggingSiteExpeditionPanel_C",
+                 "WBP_DilemmaSiteChoicesWidget_C", "WBP_FL_AdditionalChoicesList_C"}
+
+
+def close_wild(p):
+    """Close an open non-story Frostland territory/outpost selection panel."""
+    ui = p.ui()
+    panels = [r for r in find(ui, wildPanel=True) if r.get("class") not in _STORY_PANELS]
+    if not panels:
+        return {"closed": False, "unchanged": True}
+    require(len(panels) == 1, f"multiple wild panels open: {[r['class'] for r in panels]}")
+    root = panels[0]
+    rows = _branch(ui, root)
+    buttons = [r for r in rows if r.get("name") == "CloseButton" and r.get("px") and enabled(ui, r)]
+    require(len(buttons) == 1, f"cannot uniquely close {root['class']}; inspect ui")
+    press(p, buttons[0], full=True)
+    p.wait(lambda: not find(p.ui(), path=buttons[0]["path"]), label=f"closed {root['class']}")
+    return {"closed": True, "panel": root["class"]}
+
+
 def focus_wild(p, ref, point=None):
     """Open a revealed territory or site. Pass an offset world point to avoid pins."""
     ui = p.ui()
@@ -179,8 +199,17 @@ def focus_wild(p, ref, point=None):
     field = "territory" if territory else "site"
     row = _match(_group(data, "territories" if territory else "sites"), ref, field)
     if not _selected(p, field, ref):
+        if ui.get("blockers") and not p.read("trail_tool")["active"]:
+            wild_ids = {r["id"] for r in find(ui, wildPanel=True) if r.get("class") not in _STORY_PANELS}
+            if wild_ids and set(ui["blockers"]) <= wild_ids:
+                close_wild(p)
+                ui = p.ui()
         require(not ui.get("blockers") and not p.read("trail_tool")["active"], f"inspect blockers={_panels(ui)} and trail_tool")
         point = require(point or row.get("point"), "no usable world point")
+        screen, = p.read("project_route", points=[point])
+        view = p.read("viewport")
+        if not inside(screen, view, margin=.17) or not placement_clear(screen, view):
+            frame(p, points=[point], x=50, y=50, tolerance=8)
         focus = {field: ref, "point": point, "screen": _move_to(p, point)}
         pins = find(p.ui(), px=True, wildRef=ref)
         if pins:
@@ -388,8 +417,9 @@ def trail_preview(p, points=None, target=None, ref=None, start=None, fromSite=Fa
         require(not tool["active"], f"inspect existing trail_tool before continuing: {tool}")
         require(p.ui().get("frostland"), "enter the frostland first")
         route = trail_plan(p, ref, city, start, chunks)
-        require(_match(route["exits"], start, "city exit").get("enabled") is True,
-                "choose an enabled trail_plan exit")
+        exit_row = _match(route["exits"], start, "city exit")
+        if fromSite:
+            require(exit_row.get("enabled") is True, "choose an enabled trail_plan exit")
         if route["outsideMargins"]:
             shot = frame(p, points=route["points"], x=55, y=48, tolerance=4)
             require(all(inside(s, shot["viewport"], .17) and placement_clear(s, shot["viewport"])
@@ -403,7 +433,14 @@ def trail_preview(p, points=None, target=None, ref=None, start=None, fromSite=Fa
             # Opening the tool can move the camera even when the pin was clear.
             frame(p, points=route["points"], x=44, y=58, tolerance=3)
         else:
-            require(not trail_start(p)["started"], "inspect the existing starting point")
+            # In 1.7.1, city PXTrailEndpointComponent.enabled activates only after trail_start() opens the tool.
+            started_tool = trail_start(p)
+            require(not started_tool["started"], "inspect the existing starting point")
+            try:
+                _exit(p, started_tool, route["points"][0])
+            except Stop:
+                trail_discard(p)
+                raise
             points, target = route["points"], ref
     else:
         require(not fromSite and city is None and chunks is None, "provide site ref and endpoint start")
@@ -762,7 +799,7 @@ def trade_action(p, review, button, expect, gone=False):
 
 
 OPS = {f.__name__: f for f in (
-    wilds, frostland, focus_wild, expedition, outpost, trail_plan, trail_start,
+    wilds, frostland, focus_wild, close_wild, expedition, outpost, trail_plan, trail_start,
     trail_preview, trail_quote, trail_confirm, trail_discard, trail_cancel,
     transfer_view, transfer_open, transfer_edit, transfer, trade_action,
 )}

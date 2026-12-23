@@ -325,6 +325,23 @@ def run(home, request, submit=submit):
             out['alerts'] = alerts(ui)
             if q.get('menu'):
                 out['menu'] = menu(ui)
+        # If hold=True exited early (e.g. during a SavingGame autosave) while the clock is
+        # still running with no blocking decision, wait out SavingGame and pause safely so
+        # high game speed does not advance unsupervised between caller turns.
+        if hold and not z['ok'] and (not clock['paused'] or clock.get('pauseReasons') == ['SavingGame']):
+            if clock.get('pauseReasons') == ['SavingGame']:
+                deadline = time.monotonic() + 4.0
+                while clock.get('pauseReasons') == ['SavingGame'] and time.monotonic() < deadline:
+                    time.sleep(.2)
+                    clock, = read(dict(op='read', name='time'))
+            if not clock['paused'] and not any(a.get('blocking') for a in out.get('alerts', [])):
+                try:
+                    pz = send([dict(op='pause')])
+                    if pz.get('ok'):
+                        clock = pz['done'][-1]['result']
+                        out['pause'] = 'safety-paused'
+                except Exception:
+                    pass
         after = time.time()
         out['clock'] = dict(week=round(clock['gameTimeTicks']/1680, 4), ticks=clock['gameTimeTicks'],
                             paused=clock['paused'], reasons=clock.get('pauseReasons'), speed=clock.get('speed'))

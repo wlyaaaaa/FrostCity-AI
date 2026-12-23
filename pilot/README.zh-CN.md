@@ -153,6 +153,7 @@ py -3 -B cli.py run '{"op":"alerts"}'
 ```
 
 - `pace.py` 会向服务查询，读 `clock.ticks`、`paused`、`reasons` 和 `alerts`。下一次请求带上同局上次的 `seq`，例如 `{"since":42,"menu":true}`，可取两次调用之间的变化、已消失的通知和可见面板。只看当前画面容易漏掉一闪而过的事件。遇到 `issue` 时检查记录是否完整。
+- 需要把整座城的信任、社群关系、主塔磨损、电网负载、天气预报、逐区空槽/效率/温度/磨损、活跃承诺、霜地探险与前哨以及增量死因收成一屏纯事实摘要（或把 1,100+ 格原始地图压成矿藏、距无冰边缘的破霜最短距离与 `<=8` 格分批路径、已有区与空地候选）时，可运行只读工具 `py -3 -B digest.py city --since 42`、`py -3 -B digest.py map --cluster 6 --unfrozen --no-deposit --path-to <格号>` 或 `py -3 -B digest.py catalog ideas|laws|wilds`（加 `--live` 先刷新快照，加 `--facts <速查库>` 可补全中文名与基础价目，`catalog` 支持 `--match` 与 `--category` 过滤，加 `--json` 输出结构化 JSON；工具只递事实，不给策略建议）。
 - `cli.py status` 读本地快照，服务忙时也能查。按 `ageSeconds` 分别判断各部分新旧，留意 `errors`、`current` 和 `inflight`。短版若有 `changesOmitted`，先用同一序号执行 `status --since 42` 看全再更新进度。`status --full` 给底层记录。城市模式下 `cli.py run '{"op":"status"}'` 才会要求重新采样。
 - 同时有多个弹窗时，找 `front:true`、`choices[].coveredBy`、`enabled`。一次处理最前面的一层，再读新的 `alerts`。看不清谁在前面就先查 `ui`。倒计时、警告、图标和实际发生的事件分开记录，提醒里没有成立日期就不推算成立日期。
 - `choicesPending:true` 表示阻挡操作的弹窗里没读到任何选项，`closeOnlyVisible:true` 表示只看见关闭按钮。两者都不能预测后面会不会出现其他选项。再读一次 `alerts`，核对正文、前后层、可用状态和最新 ID。有些预兆可能始终只有关闭键。若判断应收起提示，选未被遮挡且可用的 `role:"close"`。有 `UserPaused` 时发 `[{"op":"pause"},{"op":"choose","id":"<事件 ID>","choice":"<关闭按钮 ID>"}]`，只有自动暂停时单发 `choose`。随后查下一屏和时钟。收起提示不代表事件已解决。
@@ -175,7 +176,7 @@ py -3 -B cli.py run '[{"op":"pause"},{"op":"budget"},{"op":"read","name":"time"}
 
 上例从走时中开始。`at` 配 `hold:true` 会在游戏里检查时钟，达到目标、出现指定级别的信号或等满 `seconds` 时，若时间仍在走，就尝试点一次暂停。保持服务和客户端运行。从手动暂停起步时，按[接力示例](#第-151-周到第-201-周)把不带参数的 `{"op":"play"}` 放在 `plan` 最后。它会并入定时暂停，`done` 里这一步显示为 `pause`。
 
-- `stopReason` 为 `target` 时 `watchPassed:true`。`signal`、`timeout`、`paused` 分别表示出现信号、等候到期、发现时钟已停。即使 `ok:false`，游戏也可能已经暂停或越过目标。没有新时钟先按[中断和交接](#中断和交接)查回执。
+- `stopReason` 为 `target` 时 `watchPassed:true`。`signal`、`timeout`、`paused` 分别表示出现信号、等候到期、发现时钟已停。即使 `ok:false`，游戏也可能已经暂停或越过目标。当 `hold:true` 因自动存档（`SavingGame`）等原因提前失败返回、且此时没有阻挡弹窗时，`pace.py` 会短暂等待自动存档结束并在时钟仍在走时补发一次安全暂停（返回 `pause:"safety-paused"`，仍保持 `ok:false`）。没有新时钟先按[中断和交接](#中断和交接)查回执。
 - `heartbeat` 表示游戏读不到有效的服务心跳，定时暂停已中断。若服务仍在线且时钟在走，它会尝试一次普通暂停。即使停住，pace 仍报 `ok:false`。若服务已经退出，游戏可能继续走时。先查实际时钟。
 - 关闭事件可能立即恢复走时。把普通弹窗的单击 `choose` 放在 `plan` 最后，配上 `at` 和 `hold:true`。游戏在点选的同一帧就开始检查停点，回读选项时也能暂停。选择回执里的 `receipt.weekStart` 表示计时已开始。长按、指定后续文字或需要先核对条件时仍分步执行。若见 `checkTimedPause:true`，先查时钟和弹窗，选择和暂停都有可能已经生效，别重发。临近目标周尽早降速，暂停仍可能晚几刻。
 - `reachedNow` 看回读时是否达到目标。`stoppedTicks` 记首次确认暂停的刻数，`inTargetWeek` 只看周数，和 `targetTicks` 比才知道相差几刻。定时暂停成功还需本次发出暂停、到达目标且未越周，最终 `clock.ticks` 与停表刻数相同、`clock.paused` 为真且 `clock.reasons` 含 `UserPaused`。
@@ -204,7 +205,7 @@ py -3 -B cli.py run '[{"op":"pause"},{"op":"budget"},{"op":"read","name":"time"}
 | 破霜、建设、扩建 | `frost`、`build_menu`、`build_choice`、`paint`、`build_confirm`、`build_cancel`、`build_status`、`place_building`、`district_expand` |
 | 发电和供暖 | [energy.py](energy.py) 的 `energy`、`power_path`、`heatmap`、`auto_heat`、`overdrive`、`grid_open`、`grid_line`、`grid_confirm`、`grid_undo`、`grid_exit`、`mast_preview`、`mast_finish`、`upgrade_grid` |
 | 社群、研究、议会 | [politics.py](politics.py) 的 `politics`、`political_open`、`political_step`、`community_action`、`research_start`、`council_card`、`council_vote` |
-| 霜地、探索、运输 | [wilds.py](wilds.py) 的 `frostland`、`wilds`、`focus_wild`、`expedition`、`outpost`、`trail_plan`、`trail_start`、`trail_preview`、`trail_quote`、`trail_confirm`、`trail_discard`、`trail_cancel`、`transfer_view`、`transfer_open`、`transfer_edit`、`transfer`、`trade_action` |
+| 霜地、探索、运输 | [wilds.py](wilds.py) 的 `frostland`、`wilds`、`focus_wild`、`close_wild`、`expedition`、`outpost`、`trail_plan`、`trail_start`、`trail_preview`、`trail_quote`、`trail_confirm`、`trail_discard`、`trail_cancel`、`transfer_view`、`transfer_open`、`transfer_edit`、`transfer`、`trade_action` |
 
 ### 找候选和看界面
 
@@ -232,8 +233,8 @@ py -3 -B cli.py run '{"op":"options","kind":"sites","match":{"built":true}}'
 ### 建设和调度
 
 1. 用 `read` 读 `districts` 获取当前编号。用 `district` 配 `i` 打开具体区域，核对生产、技能和可用控件。`workforce.level` 可传整数刻度或 `"max"` 表示滑条尽头。当前人力、产品或配置已符合时可返回 `unchanged:true`。停工原因和实际产量另查。
-2. `frost` 给 `cells` 先看破霜预览。核对标记数量、暖券（`heatstamps`）、劳动力和地形修正，`submit:true` 才会正式提交。建设用 `build_menu` 选 `district`、`hub` 或 `building`，再给 `build_choice` 传可见 `caption` 和 `design`。
-3. 查 `player_build_state`。若 `oneClick:true`，给 `paint` 一个锚点格，游戏可能自动圈出多格，核价后再用 `submit:true`。普通多格区域先用 `paint` 标全，再将同一组地块和设计给 `build_confirm`。建筑先用 `place_building` 看 `freeSlots`、`jobs` 和 `preview`。放弃未付款预览用 `build_cancel`。
+2. `frost` 给 `cells` 先看破霜预览。核对标记数量、暖券（`heatstamps`）、劳动力和地形修正后，用同一组 `cells` 传 `submit:true` 即可直接确认当前预览（换地块或放弃请先 `build_cancel`）。建设用 `build_menu` 选 `district`、`hub` 或 `building`，再给 `build_choice` 传可见 `caption` 和 `design`；目标卡片不在当前建筑或枢纽分类页签时，可同时传界面分类标题 `category` 切换页签。
+3. 查 `player_build_state`。若 `oneClick:true`，给 `paint` 一个锚点格，游戏可能自动圈出多格，核价后再用 `submit:true`。普通多格区域先用 `paint` 标全，再将同一组地块和设计给 `build_confirm`。建筑先用 `place_building` 看 `freeSlots`、`jobs` 和 `preview`。放弃未付款预览用 `build_cancel`（若扩建预览期间 `Escape` 被屏蔽，会自动改走右键退出；也可退出满损重建工具 `PXDistrictRebuildingInputTool` 或关闭已打开但尚未选卡的建造菜单）。
 4. `build_status`、施工队列、区域和后续产量分别核对。若目标在边缘，可用 `frame` 给 `cells` 或世界坐标 `points` 调整镜头。即使镜头操作超时，画面也可能已移动，先重读再决定下一步。
 
 **建筑预览为空不代表免费。** `preview:[]` 只说明没抓到鼠标旁的文字。`place_building` 解析不出价格时返回 `observedCost:null` 和 `priceWarning`，`pace.py` 按步骤列在 `priceWarnings`。读到部分费用时也只列出识别到的项目。先看当前建筑卡片或悬停提示，核对预算。`submit:true` 即使没读到价格也可能直接扣费。提交后看 `accountBefore`、`account`、新增施工任务或已建建筑。
@@ -261,20 +262,21 @@ py -3 -B cli.py run '{"op":"power_path","source":9,"target":0}'
 ### 研究和议会
 
 - 从 `options` 的 `ideas` 取得同一项的 `topic`、`community`、`outcome`。简略列表只含可选项目，缺项时用 `detail:true`。1.7.0 用 `radical` 看主题标记，`radicalIdea` 缺失不能当成否。用 `political_open` 打开 `research`，再用 `political_step` 查看具体题目和价格。发起人以开始按钮为准，不能凭头像位置猜。
-- 确认要花费后，给 `research_start` 传上述三个标识。已在正确项目页就省略 `tabs`，否则给当前界面的页签名称。核对 `selected`、`started` 和完成后的 `researched`，研究空闲也可能是取消。研究完成后还要看议案和强制投票期限。
-- `politics` 查 `council.phaseName`、`agenda`、`forced`、`hasVoted` 和承诺，休会期才看 `minTicksToNextSession`。用 `laws:true` 查看法律的 `options`、`unlocked` 和 `active`。议程空闲时给 `council_card` 传拟议的 `policy` 和界面分类标题 `category`，核对 `proposal` 和 `panel.council.vote`。展开卡片和提出议案分开操作。
-- 用 `political_step` 给可见按钮传 `where` 和页面变化条件，提案时加 `proposing:true`。谈判时核对社群、意愿、双方勾选的条款和新承诺，预测票数和各组席位有重叠。用 `council_vote` 传政策 `agenda` 和所属法律 `law`。默认保留结果页，加 `finish:true` 会继续。核对 `currentPolicy`、`newlyInForce` 和承诺，不能只看结果页关闭。
+- 确认要花费后，给 `research_start` 传上述三个标识。已在正确项目页就省略 `tabs`，否则给当前界面的页签名称、类目映射，或直接传 `"tabs":"auto"` 自动在可见页签中查找该课题（注意 1.7 中 `TechnologyResearchSubCategory` 对应界面“资源”、`EconomyResearchSubCategory` 对应“城市”）。核对 `selected`、`started` 和完成后的 `researched`，研究空闲也可能是取消。研究完成后还要看议案和强制投票期限。
+- 打开理想国树可用 `political_open` 传 `"section":"utopia"`；解锁节点后 `UnlockButon` 会保持显示并变灰，核对对应派系的 `utopia.availablePoints`，关闭理想国面板可用 `IA_ExitUtopiaFactionPanel`（默认 `U`）。
+- `politics` 查 `council.phaseName`、`agenda`、`forced`、`hasVoted` 和承诺，休会期才看 `minTicksToNextSession`。用 `laws:true` 查看法律的 `options`、`unlocked` 和 `active`。议程空闲时给 `council_card` 传拟议的 `policy` 和界面分类标题 `category`（也可传 `"auto"` 自动扫描可见页签，兼容常规法律与统治系宪章法 `WBP_CharterLawSelectionModal_C`，后者返回 `charter:true`），核对 `proposal` 和 `panel.council.vote`。展开卡片和提出议案分开操作。
+- 用 `political_step` 给可见按钮传 `where` 和页面变化条件，提案时加 `proposing:true`。谈判时核对社群、意愿、双方勾选的条款和新承诺，预测票数和各组席位有重叠。用 `council_vote` 传政策 `agenda` 和所属法律 `law`。默认保留结果页，加 `finish:true` 会继续（结果页已出现时，即使投票动画期间到达了新提醒，也会以续步方式点闭结果页并一并返回新变化）。核对 `currentPolicy`、`newlyInForce` 和承诺，不能只看结果页关闭。
 - **谁支持，谁反对？** 打开谈判名单时，记下 `panel.council.vote.negotiations` 各组的名称、席位、态度与谈判意愿。另记谈判前后 `for`、`undecided`、`against` 和 `required`。愿意谈判的代表也可能投反对票。要核对各派实投，保留投票前后的存档副本，尽量在代表更替前[比较存档](REVIEW.zh-CN.md)。把换来的承诺和兑现期限一并带给接手者。
 - 如果已经看见投票结果，票就投过了。即使 `hasVoted:false` 或 `finish:true` 在暂停时中断，也别重新投票。先读结果页的票数和通过情况。页面还开着时，只点一次可用的“明白了”，再核对现行政策。
 - `community_action` 可用 `browse:true` 打开相应社群查找具体行动。先看 `possible`、`cooldownEndTicks` 和代价。基石、解锁和结局用当前按钮要求的手势，超时先看是否已进入新阶段。
 
 ### 霜地和运输
 
-用 `frostland` 的 `enter:true` 进入，`false` 返回。`wilds` 查地点，用新鲜的 `ref` 交给 `focus_wild` 打开面板。核对选中地点、天气、预计时间和可用队伍。派遣与召回用 `expedition`。挖掘报告用 `alerts` 和 `choose` 逐页读，挖掘队与探索队分开核对。
+用 `frostland` 的 `enter:true` 进入，`false` 返回。`wilds` 查地点，用新鲜的 `ref` 交给 `focus_wild` 打开面板（若目标超出安全视口边距会自动调用 `frame` 居中，若已打开普通地区/前哨选定面板会先通过 `close_wild` 关闭，但绝不关闭剧情抉择弹窗）。核对选中地点、天气、预计时间和可用队伍。派遣与召回用 `expedition`。单独关闭普通霜地选定面板用 `close_wild`。挖掘报告用 `alerts` 和 `choose` 逐页读，挖掘队与探索队分开核对。
 
 白幕过境时分开看当地天气、探索进度和前哨运转。当地转晴不能证明已能出发。`explored:false`、`inProgress:false` 且 `progress` 大于零，表示探索未完成且已停止。若决定继续，按现场按钮核对能否重新派队。前哨可能自动复工，另查实际产量和连接。
 
-1. `trail_plan` 传站点引用，核对 `exits` 里可用的出口。用 `trail_preview` 传 `ref` 和出口引用 `start`。从站点向城市画时加 `fromSite:true`。地块编号不能充当出口引用。
+1. `trail_plan` 传站点引用，核对 `exits` 里可用的出口。用 `trail_preview` 传 `ref` 和出口引用 `start`。从站点向城市画时加 `fromSite:true`；从城市向站点画（`fromSite:false`）时，工具在 1.7.1 会先 `trail_start` 打开小径工具再核验出口，出口不可用会自动 `trail_discard`。地块编号不能充当出口引用。
 2. 看 `trail_tool` 接受了哪几段，没画完也可能已有价格。核对 `trail_quote` 的 `order.ends`、`order.trail.marker`、时间、资源和队伍数。只想接到中间节点时，明确传目标坐标 `junction`。要放弃用 `trail_discard`。
 3. 在同一服务进程里把核过的 `order` 原样交给 `trail_confirm` 付款。核对施工起终点、`joinedAtEnd`、建成后的 `connected`、`networkCity` 和实际资源变化。中断后先查已有线路，别重复付钱。运输还要核对起止城市、数量和实际到账。
 
@@ -323,7 +325,7 @@ Get-Content -LiteralPath (Join-Path $env:PILOT_HOME 'bridge.log') -Tail 10
 py -3 -B .\save.py "$saveCopy"
 ```
 
-工具用游戏内的 Esc 绑定打开菜单，尝试新建存档，沿用输入框原值。只有未展开的待办图标时也可以尝试，能否保存看游戏菜单里的按钮。若弹窗挡住城市，先处理弹窗。工具只识别简体中文或英文的“新存档”确认框。它会复制新增文件并读回，无需再复制。
+工具用游戏内的 Esc 绑定打开菜单，尝试新建存档，沿用输入框原值（若“新存档”确认框弹出后短暂处于 `choicesPending`，会自动等待选项填齐后再确认）。只有未展开的待办图标时也可以尝试，能否保存看游戏菜单里的按钮。若弹窗挡住城市，先处理弹窗。工具只识别简体中文或英文的“新存档”确认框。它会复制新增文件并读回，无需再复制。
 
 - `verified:true` 表示副本与新槽文件一致，手动档类型、周数、刻数、城市类型和人口通过核对。看 `copy`、`saved` 和 `saved.issues`。`ok:true` 还表示已回到相同刻数的手动暂停城市。中间档可继续操作，结束时[另行退出游戏](#从后台退出游戏)。
 - 若 `ok:false`，先看 `stage`、`error`、`newFiles` 和 `copy`。有 `job` 就查 `py -3 -B cli.py result ID`。即使核对失败也可能已保存或复制，先查画面和文件，别再按保存。只需处理未完成的步骤。
@@ -360,7 +362,7 @@ py -3 -B cli.py run '[{"op":"pause"},{"op":"click","where":{"path":"<退出按�
 py -3 -B cli.py run '{"op":"alerts"}'
 ```
 
-核对最上层提示确实是“确定要退出游戏吗”，再用 `choose` 和当前事件、确认选项的 ID 同意退出。仍有 `UserPaused` 时，该计划也以 `pause` 开头。游戏可能先于回执结束，**不要重发**。用 `Get-Process -Name 'Frostpunk2*' -ErrorAction SilentlyContinue` 确认游戏进程结束，再回到仓库根目录按[安装指南](SETUP.zh-CN.md)关闭服务、还原。
+核对最上层提示确实是“确定要退出游戏吗”，再用 `choose` 和当前事件、确认选项的 ID 同意退出（若弹窗刚出现且 `choicesPending:true`、按钮尚未填出，稍候再读一次 `alerts`）。仍有 `UserPaused` 时，该计划也以 `pause` 开头。游戏可能先于回执结束，**不要重发**。用 `Get-Process -Name 'Frostpunk2*' -ErrorAction SilentlyContinue` 确认游戏进程结束，再回到仓库根目录按[安装指南](SETUP.zh-CN.md)关闭服务、还原。
 
 ### 玩家手动保存、接管或退出
 

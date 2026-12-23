@@ -4,7 +4,7 @@
 
 **Let your AI be the Steward.** Give this repository URL to an AI that can run commands on your PC. It can found a city or take over a save. Set a goal or let the AI choose one. FrostCity provides city readings, calculations and controls. Your AI decides how to govern.
 
-**v0.3.0** · Why is a button disabled? How many weeks of research are left at the current rate? [Check your city readings against rules in the game files](catalog/RUNTIME.md) offline and see what still needs checking in the game.
+**v0.4.0** · Adds the read-only factual digest tool `pilot/digest.py` (compact city readings, deposit/cluster map layout, and live research/law/Frostland catalogs) plus neutral `1.7.1 (700526)` live-verified Pilot fixes for frost preview confirmation, build/expand/rebuild cancel, cross-tab building/research/council selection (including Rule Charter Laws), Utopia tree opening, Frostland focus/trail preview, autosave safety-pause and save modal readiness.
 
 ## Copy a request to your AI
 
@@ -44,9 +44,9 @@ node .\catalog\runtime.mjs --list
 
 ## Live play and limits
 
-On Windows **1.7.1 (700526)** we tested starting a city, loading a save, resuming after an interruption and restoring the original saves. Live play uses a temporary mod and a virtual pointer. Follow [Setup](pilot/SETUP.md) to close the game, pause cloud sync and isolate saves before installation. Don't minimize the game window during play. Stop if the virtual pointer fails.
+On Windows **1.7.1 (700526)** we have completed a continuous 0→200 week live city run using only this package, alongside loading a save, verified background checkpoint saves, resuming after interruption and restoring the original saves. Live play uses a temporary mod and a virtual pointer. Follow [Setup](pilot/SETUP.md) to close the game, pause cloud sync and isolate saves before installation. Don't minimize the game window during play. Stop if the virtual pointer fails.
 
-Loading, prompts and manual input can delay a stop. One run stopped half a week late. [Check the clock and the save](pilot/REVIEW.md) before reporting progress. A ballot's totals may be available even when some votes cannot be attributed to a group. We have yet to play an entire game using only this package.
+Loading, prompts and manual input can delay a stop. One run stopped half a week late. [Check the clock and the save](pilot/REVIEW.md) before reporting progress. A ballot's totals may be available even when some votes cannot be attributed to a group. A full 500+ week campaign to ending using only this package has not yet been recorded.
 
 ## Relays and optional reading
 

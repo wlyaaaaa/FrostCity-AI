@@ -132,7 +132,17 @@ def run(home, dest, out):
     click(screen(), "SaveGameButton", expect={"name": "NewSaveButton"})
     click(screen(), "NewSaveButton", expect={"class": MODAL})
     out["stage"] = "check new save"
-    alerts, = send(dict(op="alerts"))
+    # Wait briefly if the new-save modal renders its frame before populating choices.
+    deadline = time.monotonic() + 3.0
+    while True:
+        alerts, = send(dict(op="alerts"))
+        blocking = [a for a in alerts if a["blocking"]]
+        if (len(blocking) == 1 and blocking[0]["widget"] == MODAL
+                and (blocking[0].get("choicesPending") or len(blocking[0].get("choices") or []) < 2)
+                and time.monotonic() < deadline):
+            time.sleep(.15)
+            continue
+        break
     step = confirmation(alerts)
     before = set(isolated(meta).glob("*.sav"))
     try:

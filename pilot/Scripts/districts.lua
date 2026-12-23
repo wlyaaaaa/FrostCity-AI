@@ -327,7 +327,8 @@ return function(E)
         elseif cls == "PXConstructBuildingInputTool" then
             r.kind, r.design = "building", id(tool:GetSelectedBuildingType())
         elseif cls == "PXPaintDistrictInputTool" or cls == "PXPaintCityCellsInputTool"
-            or cls == "PXDistrictExpansionInputTool" or cls == "PXRebuildingInputTool" then
+            or cls == "PXDistrictExpansionInputTool" or cls == "PXRebuildingInputTool"
+            or cls == "PXDistrictRebuildingInputTool" then
             r.kind, r.design = "district", id(tool:GetCurrentDistrictType())
             r.parent = path(E.cdo("PXInputToolTypeUtils"):GetInputToolSelectedDistrictComponent(pc))
         else

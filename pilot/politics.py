@@ -256,7 +256,7 @@ def _reason(u, where):
             f"blockers={u.get('blockers', [])}, controls={visible}")
 
 
-def _activate(p, u, where, hold=False, full=None):
+def _activate(p, u, where, hold=False, full=None, continuation=False):
     require(where and not set(where).intersection({"id", "owner", "parent", "window", "slot"}),
             "Use a stable widget identity, never a snapshot index")
     rows = _matches(u, where, True)
@@ -269,12 +269,13 @@ def _activate(p, u, where, hold=False, full=None):
             if group.get("community") == r.get("community"):
                 require(group["willing"] is not False, f"Negotiation unavailable: {group}")
     require(bool(r.get("requiresHold")) == hold, "Check the displayed hold requirement")
+    extra = {"continuation": True} if continuation else {}
     if r.get("px"):
         if full is None:
             full = bool(r.get("checkable"))
-        return press(p, r, **({"hold": True} if hold else {"full": full}))
+        return press(p, r, **({"hold": True} if hold else {"full": full}), **extra)
     require(not full and not hold, "A bound click cannot substitute for a hold")
-    return press(p, r, event=r["boundEvent"])
+    return press(p, r, event=r["boundEvent"], **extra)
 
 
 def _ready(p, where, timeout=3, already=None):
@@ -347,6 +348,7 @@ def political_step(p, where, expect=None, gone=None, hold=False, full=None, time
 
 def political_open(p, section, community=None, ensure=False):
     """Open a specific HUD panel. For icon-only groups use the current model id."""
+    full = None
     if section == "community":
         require(community, "Supply an exact community id")
         where = {"class": "WBP_FactionCommunityRatioElement_C", "community": community, "checkedPX": False}
@@ -354,11 +356,15 @@ def political_open(p, section, community=None, ensure=False):
     elif section == "council":
         where = {"name": "CircularIconHUDButton", "within": ".HoDButton."}
         expect = {"class": "WBP_ParliamentHub_C"}
+    elif section == "utopia":
+        where = {"name": "CircularIconHUDButton", "within": "UtopiaBuilderButton"}
+        expect = {"class": "WBP_C1_FactionUtopiaPanel_C"}
+        full = True
     else:
-        require(section == "research", "Choose community, council or research")
+        require(section == "research", "Choose community, council, research or utopia")
         where = {"name": "SmallButtonResearch", "within": ".IdeaTreeButton."}
         expect = {"name": "IdeaTreeHub"}
-    return political_step(p, where, expect=expect, ensure=ensure)
+    return political_step(p, where, expect=expect, ensure=ensure, full=full)
 
 
 def _unique(items, key, value):
@@ -477,16 +483,33 @@ def _open_idea(p, idea, tabs):
     if not find(u, name="IdeaTreeHub"):
         tree = {"name": "SmallButtonResearch", "within": ".IdeaTreeButton."}
         _activate(p, _ready(p, tree), tree)
+        u = p.wait(lambda: (v if find(v := p.ui(), name="IdeaTreeHub") else None), label="IdeaTreeHub")
     button = {"name": "OpenTextButtonClickableAreaButton", "researchTopic": topic}
-    caption = tabs if isinstance(tabs, str) else tabs.get(idea.get("category"))
-    if caption:
-        tab = {"name": "ButtonWidget", "caption": caption, "within": ".ResearchSubcategorySelector."}
-        u = _ready(p, tab, already=button)
+    if tabs == "auto":
         if not find(u, **button):
-            selected = _matches(u, tab, True)[0]
-            if not selected.get("checkedPX"):
-                _activate(p, u, tab, full=True)
-                _ready(p, {"path": selected["path"], "checkedPX": True})
+            all_tabs = [r for r in _matches(u, {"name": "ButtonWidget", "within": ".ResearchSubcategorySelector."}, True)
+                        if enabled(u, r) and r.get("path")]
+            seen = []
+            for t in all_tabs:
+                if t.get("checkedPX"):
+                    seen.append(texts(u, t))
+                    continue
+                _activate(p, u, {"path": t["path"]}, full=True)
+                u = _ready(p, {"path": t["path"], "checkedPX": True})
+                seen.append(texts(u, t))
+                if find(u, **button):
+                    break
+            require(find(u, **button), f"Topic {topic} not found across research tabs {seen}")
+    else:
+        caption = tabs if isinstance(tabs, str) else tabs.get(idea.get("category"))
+        if caption:
+            tab = {"name": "ButtonWidget", "caption": caption, "within": ".ResearchSubcategorySelector."}
+            u = _ready(p, tab, already=button)
+            if not find(u, **button):
+                selected = _matches(u, tab, True)[0]
+                if not selected.get("checkedPX"):
+                    _activate(p, u, tab, full=True)
+                    _ready(p, {"path": selected["path"], "checkedPX": True})
     _activate(p, _ready(p, button, timeout=5), button)
     p.wait(lambda: find(p.ui(), **start), label=f"research choices for {topic}")
 
@@ -573,7 +596,7 @@ def council_vote(p, agenda, law=None, hold=False, timeout=12, finish=False):
             ready = _ready(p, accept, timeout)
             require(find(ready, **results), "Check the current results panel")
             u = ready
-            receipt["continue"] = _activate(p, u, accept)
+            receipt["continue"] = _activate(p, u, accept, continuation=True)
             p.wait(lambda: not find(p.ui(), **results), label="vote results closed")
         except Stop as exc:
             shown = texts(u, find(u, **results)[0])
@@ -586,6 +609,18 @@ def council_vote(p, agenda, law=None, hold=False, timeout=12, finish=False):
             "newlyInForce": current.get("active") == agenda and initial.get("active") != agenda}
 
 
+def _law_entry(u, law):
+    """Locate a standard or charter law button in the open Council law list."""
+    rows = _matches(u, {"class": "WBP_Parliament_LawPolicy_C", "law": law}, True)
+    if rows:
+        return rows[0]
+    charter = [r for r in _matches(u, {"law": law, "section": "council"}, True)
+               if r.get("class") != "WBP_ParliamentAdditionalPolicy_C"
+               and r.get("name") != "ProposeButtonWidget"
+               and ("CharterLaw" in r.get("class", "") or "CharterLaw" in r.get("name", ""))]
+    return charter[0] if len(charter) == 1 else None
+
+
 def _browse_law(p, category, law, council, card):
     """Navigate from the lobby or another open law. Never change the agenda."""
     require(council.get("phaseName") == "Agenda" and not council.get("agenda") and not council.get("forced")
@@ -593,22 +628,45 @@ def _browse_law(p, category, law, council, card):
     if not council.get("inParliament"):
         political_open(p, "council", ensure=True)
     u = p.ui()
-    tab = {"class": "WBP_LawCategoryButton_C", "caption": category}
     if find(u, **{"class": "WBP_ParliamentAdditionalPolicy_C"}):
         back = {"name": "GoBackButton", "within": ".Parliament_PolicyChoicePanel."}
         political_step(p, back, gone=back, ready=3)
-    elif not find(u, **{"class": tab["class"]}):
+    elif not find(u, **{"class": "WBP_LawCategoryButton_C"}):
         lobby = {"name": "ManagementButton", "within": ".LobbyScreenPanel."}
         political_step(p, lobby, gone=lobby, full=True, ready=14, proposing=True)
-    _ready(p, tab)
-    select(p, tab, ensure=True)
-    target = {"class": "WBP_Parliament_LawPolicy_C", "law": law}
+    if category == "auto":
+        u = p.ui()
+        row = _law_entry(u, law)
+        if not row:
+            all_tabs = [r for r in _matches(u, {"class": "WBP_LawCategoryButton_C"}, True)
+                        if enabled(u, r) and r.get("path")]
+            seen = []
+            for t in all_tabs:
+                if t.get("checkedPX"):
+                    seen.append(texts(u, t))
+                    continue
+                select(p, {"path": t["path"]}, ensure=True)
+                u = p.ui()
+                seen.append(texts(u, t))
+                row = _law_entry(u, law)
+                if row:
+                    break
+            require(row, f"Law {law} not found across council tabs {seen}")
+    else:
+        tab = {"class": "WBP_LawCategoryButton_C", "caption": category}
+        _ready(p, tab)
+        select(p, tab, ensure=True)
+        row = p.wait(lambda: _law_entry(p.ui(), law), timeout=4, label=f"law entry {law}")
+    target = {"path": row["path"]} if row.get("path") else {"class": row["class"], "law": law}
+    if "CharterLaw" in row.get("class", "") or "CharterLaw" in row.get("name", ""):
+        political_step(p, target, expect={"class": "WBP_CharterLawSelectionModal_C"}, full=False, ready=4)
+        return _ready(p, {"class": "WBP_CharterLawSelectionModal_C"}, already={"class": "WBP_CharterLawSelectionModal_C"})
     political_step(p, target, gone=target, full=False, ready=4)
     return _ready(p, card, already=card)
 
 
 def council_card(p, policy, timeout=2.5, category=None):
-    """Expand one visible card. Supply a localized category to open its law first."""
+    """Expand one visible card. Supply a localized category (or 'auto') to open its law first."""
     state = politics(p, laws=True, ui=False)
     council = state.get("council", {})
     group = [law for law in state.get("laws", []) if policy in law.get("options", [])]
@@ -618,6 +676,17 @@ def council_card(p, policy, timeout=2.5, category=None):
         require(len(group) == 1, f"Check politics.laws for {policy}. Matching laws: {group}")
         require(group[0].get("active") != policy, f"Already in force: {group[0]}")
         u = _browse_law(p, category, group[0]["law"], council, card)
+    if find(u, **{"class": "WBP_CharterLawSelectionModal_C"}):
+        def charter_ready():
+            v = p.ui()
+            if find(v, **{"class": "WBP_CharterLawSelectionModal_C"}) and find(v, name="ProposeButtonWidget"):
+                summary = panel(v)
+                if summary.get("council", {}).get("vote"):
+                    return summary
+        summary = p.wait(charter_ready, timeout=timeout, label=f"charter law modal {policy}")
+        proposal = _unique(summary["council"]["controls"], "name", "ProposeButtonWidget")
+        return {"receipt": None, "panel": summary, "proposal": proposal, "charter": True,
+                "council": p.read("politics").get("council"), "laws": group}
     rows = find(u, **card)
     require(len(rows) == 1 and not rows[0].get("obscuredBy"),
             f"Check politics.laws and supply category to open {policy}. Council: {council}, law: {group}")
