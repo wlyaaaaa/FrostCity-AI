@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import time
 
-from core import Stop, append, load, require, save
+from core import Stop, append, changes_newest_first, load, require, save
 from decisions import PROMPTS, alerts
 from state import assess, brief
 
@@ -121,6 +121,13 @@ class Monitor:
         # Nested reader errors are derived from the current data, never input guards.
         self.errors = {k:v for k,v in saved.get('errors', {}).items() if '.' not in k}
         self.n = saved.get('seq', 0)
+        # A service interruption can leave the change log ahead of the snapshot.
+        log = p.home / 'changes.jsonl'
+        if log.exists():
+            with log.open('rb') as stream:
+                last = next(changes_newest_first(stream), None)
+                if last:
+                    self.n = max(self.n, last['seq'])
         self.cut = self.n
         self.last_urgent = 0
         self.slow_checked = 0

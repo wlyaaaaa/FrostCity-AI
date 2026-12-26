@@ -7,7 +7,7 @@ import sys
 import time
 
 from cli import submit
-from core import dump, load, require
+from core import changes_newest_first, dump, load, require
 from decisions import alerts
 from orders import at
 from politics import add_vote
@@ -67,22 +67,11 @@ def recent(home, since, end):
     rows = []
     if end > since:
         with (home / 'changes.jsonl').open('rb') as stream:
-            pos = size = stream.seek(0, 2)
-            fragment = b''
-            while pos:
-                start = max(0, pos - 65536)
-                stream.seek(start)
-                lines = (stream.read(pos - start) + fragment).split(b'\n')
-                if pos == size:
-                    lines.pop()
-                fragment = lines.pop(0) if start else b''
-                for line in reversed(lines):
-                    event = json.loads(line)
-                    if event['seq'] <= since:
-                        return rows[::-1]
-                    if event['seq'] <= end:
-                        rows.append(event)
-                pos = start
+            for event in changes_newest_first(stream):
+                if event['seq'] <= since:
+                    break
+                if event['seq'] <= end:
+                    rows.append(event)
     return rows[::-1]
 
 

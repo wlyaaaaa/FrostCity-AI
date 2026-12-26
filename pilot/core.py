@@ -69,6 +69,22 @@ def append(path, obj):
         f.write(dump(obj) + '\n')
 
 
+def changes_newest_first(stream):
+    """Read complete change records back from the end of a run's log."""
+    pos = size = stream.seek(0, 2)
+    fragment = b''
+    while pos:
+        start = max(0, pos - 65536)
+        stream.seek(start)
+        lines = (stream.read(pos - start) + fragment).split(b'\n')
+        if pos == size:
+            lines.pop()
+        fragment = lines.pop(0) if start else b''
+        for line in reversed(lines):
+            yield json.loads(line)
+        pos = start
+
+
 def receipt_status(reply):
     if reply.get('ok'):
         return 'dispatched'
