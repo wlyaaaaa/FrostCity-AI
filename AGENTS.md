@@ -15,7 +15,7 @@
 
 ## 先分清任务
 
-- 独立实玩时，用本局画面和读数判断现状。可用只读工具 `py -3 -B .\pilot\digest.py city|map|catalog` 把整城读数、矿藏空地和研究/法律/霜地目录压成纯事实短表，减少上下文开销。查规则时按任务允许的范围查本地配置，核对条件和版本。游戏包可能列出未来分支。工具的提醒级别影响等待和中断，不规定执政顺序。
+- 独立实玩时，用本局画面和读数判断现状。设好本局的 `PILOT_HOME` 后，在仓库根目录运行 `py -3 -B .\pilot\digest.py city` 读城市快照。把 `city` 换成 `map` 查矿藏和空地，换成 `catalog ideas`、`catalog laws` 或 `catalog wilds` 查研究、法律或霜地。这些只读短表只列事实，地图和目录默认从本局服务取数。查规则时按任务允许的范围查本地配置，核对条件和版本。游戏包可能列出未来分支。工具的提醒级别影响等待和中断，不规定执政顺序。
 - 想看作者分析，可另读[机制手册](docs/mechanics/README.md)或在速查命令中指定 `guide`。只做纸上预测时看[第 151 周的起点](lab/data/README.md)。[历局记录](lab/README.md)留给赛后对照或玩家明确要参考的场合。给建议时单列依据和代价，别把建议当成玩家指令。
 - 新开用空的隔离目录。接手存档用玩家指定的副本。接续正在运行的城市请复用本局的运行目录，先核对上次回执、当前窗口和时钟，别重复安装或重发指令。
 - 按安装指南核对使用条件，确认游戏已关闭、云同步已暂停。实机只用游戏内可见信息和普通操作。虚拟指针不可用就停下，不抢焦点或改用桌面键鼠。
@@ -24,7 +24,7 @@
 
 ## Choose the right starting point
 
-- Judge current conditions from this run. Use read-only `py -3 -B .\pilot\digest.py city|map|catalog` for compact factual digests of city readings, map deposits/empty clusters, and live research/law/Frostland catalogs without raw JSON bloat. When allowed, check rules against the installed version and active conditions. Package queries may reveal future branches. Alert levels affect waits and interruptions. They do not set policy priorities.
+- Judge current conditions from this run. With `PILOT_HOME` set for this run, use `py -3 -B .\pilot\digest.py city` at the repository root to read the city snapshot. Replace `city` with `map` for deposits and empty clusters, or with `catalog ideas`, `catalog laws` or `catalog wilds` for research, laws or the Frostland. These digests are read-only. The map and catalogs use the live service by default. When allowed, check rules against the installed version and active conditions. Package queries may reveal future branches. Alert levels affect waits and interruptions. They do not set policy priorities.
 - For optional commentary see the [Chinese handbook](docs/mechanics/README.md) or explicitly search `guide`. For a prediction exercise use the [week 151 readings](lab/data/README.md). Reserve [past runs](lab/README.md) for comparison afterwards or an explicit request for examples. Keep suggestions, evidence and costs distinct from the player's instructions.
 - Start fresh with an isolated empty save folder or load the player's chosen copy. For a running city, reuse its run folder. Reconcile outstanding jobs, the visible screen and clock before continuing. Avoid a second installation or a blind retry.
 - Follow Setup for live use. Check that the game is closed and cloud sync is paused before installation. Use player-visible controls. If the virtual pointer fails, stop. Leave desktop focus, mouse and keyboard alone.
